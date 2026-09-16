@@ -18,13 +18,14 @@
 
 #include "artistcoverdownloader.h"
 
+#include "artistcoverpaths.h"
+
 #include <core/network/networkaccessmanager.h>
 #include <core/track.h>
 #include <gui/coverrepository.h>
 #include <utils/settings/settingsmanager.h>
 
 #include <QByteArray>
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -40,25 +41,7 @@
 
 using namespace Qt::StringLiterals;
 
-namespace {
-// Normalize a directory or artist name for fuzzy comparison — ignores case,
-// punctuation/spacing and a leading "the" ("Beatles, The" == "The Beatles").
-QString normArtistDirName(const QString& name)
-{
-    QString s = name.toLower();
-    QString out;
-    out.reserve(s.size());
-    for(const QChar c : s) {
-        if(c.isLetterOrNumber()) {
-            out.append(c);
-        }
-    }
-    if(out.startsWith("the"_L1)) {
-        out = out.mid(3);
-    }
-    return out;
-}
-} // namespace
+using ArtistCoverPaths::normArtistDirName;
 
 ArtistCoverDownloader::ArtistCoverDownloader(Fooyin::CorePluginContext* coreContext,
                                              Fooyin::GuiPluginContext* guiContext,
@@ -88,7 +71,6 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
     }
     // Filter out artists that already have a cover in the plugin cache or
     // in the artist's parent directory — avoids re-downloading on every restart.
-    const QString cacheDir = QDir::homePath() + "/.local/share/fooyin/artistcovers";
 
     // Detect representative-track directories shared by several artists: an
     // artist.jpg in such a dir is ambiguous and must not count as "has cover".
@@ -99,21 +81,31 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
             continue;
         }
         const QString dir = QFileInfo(track.filepath()).absolutePath();
+        const QString key = ArtistCoverPaths::normalizedArtistKey(artist);
         auto it = dirFirstArtist.find(dir);
         if(it == dirFirstArtist.end()) {
-            dirFirstArtist.insert(dir, artist);
+            dirFirstArtist.insert(dir, key);
         }
-        else if(it.value() != artist) {
+        else if(it.value() != key) {
             m_sharedRepDirs.insert(dir);
         }
     }
 
     QList<QPair<QString, Fooyin::Track>> toDownload;
+    QSet<QString> seenKeys; // name variants share one normalized identity
 
     for(const auto& [artist, track] : artists) {
-        const QString md5 = QString(QCryptographicHash::hash(artist.toUtf8(), QCryptographicHash::Md5).toHex());
-        const QString cachePath = cacheDir + "/" + md5 + ".jpg";
-        if(QFile::exists(cachePath)) {
+        const QString key = ArtistCoverPaths::normalizedArtistKey(artist);
+        if(seenKeys.contains(key)) {
+            continue;
+        }
+        seenKeys.insert(key);
+        if(QFile::exists(ArtistCoverPaths::cachePathFor(artist))) {
+            continue;
+        }
+        // Negative cache: every source already failed for this artist —
+        // don't burn network requests on it ever again (Lollypop pattern).
+        if(ArtistCoverPaths::hasFailed(artist)) {
             continue;
         }
 
@@ -144,6 +136,10 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
     }
 
     m_queue = toDownload;
+    m_queuedArtists.clear();
+    for(const auto& [artist, track] : toDownload) {
+        m_queuedArtists.insert(ArtistCoverPaths::normalizedArtistKey(artist));
+    }
     m_totalCount = toDownload.size();
     m_doneCount = 0;
     m_cancelled = false;
@@ -156,12 +152,45 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
 void ArtistCoverDownloader::downloadSingleArtist(const QString& artistName, const Fooyin::Track& track)
 {
     m_cancelled = false;
-    m_totalCount = 1;
-    m_doneCount = 0;
-    m_running = true;
-    m_currentArtist = artistName;
-    m_currentTrack = track;
-    searchArtist();
+    // Explicit user action — clear any stale negative-cache marker so the retry works
+    QFile::remove(ArtistCoverPaths::failedPathFor(artistName));
+    // Priority slot: front of the queue, goes through the full source chain
+    // (Deezer first — much faster than the old direct-to-Discogs path).
+    const QString key = ArtistCoverPaths::normalizedArtistKey(artistName);
+    if(!m_queuedArtists.contains(key) && ArtistCoverPaths::normalizedArtistKey(m_currentArtist) != key) {
+        m_queue.prepend({artistName, track});
+        m_queuedArtists.insert(key);
+        m_totalCount = m_doneCount + m_queue.size();
+    }
+    if(!m_running) {
+        m_running = true;
+        processNext();
+    }
+}
+
+void ArtistCoverDownloader::enqueueArtist(const QString& artistName, const Fooyin::Track& track)
+{
+    // Lollypop-style on-demand download: called when a visible tile has no
+    // cover. Front-inserts so browsing-visible artists win over the bulk queue.
+    if(m_cancelled || artistName.isEmpty()) {
+        return;
+    }
+    if(ArtistCoverPaths::hasFailed(artistName)
+       || QFile::exists(ArtistCoverPaths::cachePathFor(artistName))) {
+        return;
+    }
+    const QString key = ArtistCoverPaths::normalizedArtistKey(artistName);
+    if(m_queuedArtists.contains(key) || ArtistCoverPaths::normalizedArtistKey(m_currentArtist) == key) {
+        return;
+    }
+    m_queuedArtists.insert(key);
+    m_queue.prepend({artistName, track});
+    m_totalCount = m_doneCount + m_queue.size();
+    if(!m_running) {
+        m_running = true;
+        m_cancelled = false;
+        processNext();
+    }
 }
 
 void ArtistCoverDownloader::cancel()
@@ -174,6 +203,7 @@ void ArtistCoverDownloader::cancel()
         m_reply = nullptr;
     }
     m_queue.clear();
+    m_queuedArtists.clear();
 }
 
 void ArtistCoverDownloader::processNext()
@@ -190,12 +220,13 @@ void ArtistCoverDownloader::processNext()
     }
 
     auto item = m_queue.takeFirst();
+    m_queuedArtists.remove(ArtistCoverPaths::normalizedArtistKey(item.first));
     m_currentArtist = item.first;
     m_currentTrack = item.second;
-    m_triedDeezer = false;
+    m_source = Source::Deezer;
 
-    // Try Deezer first (fast, single request, no auth, no rate limit)
-    // Fall back to Discogs if Deezer doesn't have the artist
+    // Source chain: Deezer → AudioDB → Discogs (fast no-auth sources first,
+    // throttled 3-request Discogs only as last resort — Lollypop pattern).
     searchDeezer();
 }
 
@@ -206,7 +237,7 @@ void ArtistCoverDownloader::searchDeezer()
         return;
     }
 
-    m_triedDeezer = true;
+    m_source = Source::Deezer;
 
     QUrl url{QString::fromLatin1(DeezerSearchUrl)};
     QUrlQuery query;
@@ -233,8 +264,8 @@ void ArtistCoverDownloader::handleDeezerReply()
         qWarning() << "[ArtistCoverDownloader] Deezer search error for" << m_currentArtist << ":" << m_reply->errorString();
         m_reply->deleteLater();
         m_reply = nullptr;
-        // Fall back to Discogs on network error
-        searchArtist();
+        // Fall back to AudioDB on network error
+        searchAudioDb();
         return;
     }
 
@@ -247,8 +278,8 @@ void ArtistCoverDownloader::handleDeezerReply()
     const QJsonArray results = obj.value("data"_L1).toArray();
 
     if(results.isEmpty()) {
-        // No Deezer results — try Discogs
-        searchArtist();
+        // No Deezer results — try AudioDB
+        searchAudioDb();
         return;
     }
 
@@ -275,7 +306,77 @@ void ArtistCoverDownloader::handleDeezerReply()
         return;
     }
 
-    // Deezer had results but none matched or had images — try Discogs
+    // Deezer had results but none matched or had images — try AudioDB
+    searchAudioDb();
+}
+
+void ArtistCoverDownloader::searchAudioDb()
+{
+    if(m_cancelled || !m_coreContext || !m_coreContext->networkAccess) {
+        finishCurrent(false);
+        return;
+    }
+
+    m_source = Source::AudioDb;
+
+    QUrl url{QString::fromLatin1(AudioDbSearchUrl)};
+    QUrlQuery query;
+    query.addQueryItem(u"s"_s, m_currentArtist);
+    url.setQuery(query);
+
+    QNetworkRequest req{url};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", "AlbumMosaicPlugin/1.0 (dewi)");
+
+    m_reply = m_coreContext->networkAccess->get(req);
+    connect(m_reply, &QNetworkReply::finished, this, &ArtistCoverDownloader::handleAudioDbReply);
+}
+
+void ArtistCoverDownloader::handleAudioDbReply()
+{
+    if(!m_reply || m_cancelled) {
+        finishCurrent(false);
+        return;
+    }
+
+    if(m_reply->error() != QNetworkReply::NoError) {
+        qWarning() << "[ArtistCoverDownloader] AudioDB search error for" << m_currentArtist << ":" << m_reply->errorString();
+        m_reply->deleteLater();
+        m_reply = nullptr;
+        searchArtist();
+        return;
+    }
+
+    const QByteArray data = m_reply->readAll();
+    m_reply->deleteLater();
+    m_reply = nullptr;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    const QJsonObject obj = doc.object();
+    // AudioDB returns {"artists": null} when nothing matches
+    const QJsonArray results = obj.value("artists"_L1).toArray();
+
+    for(const auto& resultVal : results) {
+        const QJsonObject result = resultVal.toObject();
+        const QString name = result.value("strArtist"_L1).toString();
+        if(!name.contains(m_currentArtist, Qt::CaseInsensitive)
+           && !m_currentArtist.contains(name, Qt::CaseInsensitive)) {
+            continue;
+        }
+        // strArtistThumb is a square-ish artist photo; prefer it over the
+        // wide banner-style strArtistFanart for our circular tiles.
+        QString imageUrl = result.value("strArtistThumb"_L1).toString();
+        if(imageUrl.isEmpty()) {
+            imageUrl = result.value("strArtistFanart"_L1).toString();
+        }
+        if(imageUrl.isEmpty()) {
+            continue;
+        }
+        downloadImage(imageUrl);
+        return;
+    }
+
+    // AudioDB found nothing usable — last resort: Discogs
     searchArtist();
 }
 
@@ -285,6 +386,8 @@ void ArtistCoverDownloader::searchArtist()
         finishCurrent(false);
         return;
     }
+
+    m_source = Source::Discogs;
 
     // Throttle Discogs requests (1 req/sec rate limit)
     QTimer::singleShot(1100, this, [this]() {
@@ -332,6 +435,7 @@ void ArtistCoverDownloader::handleSearchReply()
 
     if(results.isEmpty()) {
         qDebug() << "[ArtistCoverDownloader] No results for" << m_currentArtist;
+        ArtistCoverPaths::markFailed(m_currentArtist); // all sources exhausted — never retry
         finishCurrent(false);
         return;
     }
@@ -341,6 +445,7 @@ void ArtistCoverDownloader::handleSearchReply()
     const QString resourceUrl = firstResult.value("resource_url"_L1).toString();
 
     if(resourceUrl.isEmpty()) {
+        ArtistCoverPaths::markFailed(m_currentArtist);
         finishCurrent(false);
         return;
     }
@@ -394,6 +499,7 @@ void ArtistCoverDownloader::handleProfileReply()
 
     if(images.isEmpty()) {
         qDebug() << "[ArtistCoverDownloader] No images for" << m_currentArtist;
+        ArtistCoverPaths::markFailed(m_currentArtist);
         finishCurrent(false);
         return;
     }
@@ -419,6 +525,7 @@ void ArtistCoverDownloader::handleProfileReply()
     }
 
     qDebug() << "[ArtistCoverDownloader] No suitable image for" << m_currentArtist;
+    ArtistCoverPaths::markFailed(m_currentArtist);
     finishCurrent(false);
 }
 
@@ -497,10 +604,9 @@ void ArtistCoverDownloader::saveCover(const QByteArray& data)
     }
 
     // Plugin cache path
-    const QString cacheDir = QDir::homePath() + "/.local/share/fooyin/artistcovers";
+    const QString cacheDir = ArtistCoverPaths::cacheDir();
     QDir().mkpath(cacheDir);
-    const QString cachePath = cacheDir + "/" +
-        QString(QCryptographicHash::hash(m_currentArtist.toUtf8(), QCryptographicHash::Md5).toHex()) + ".jpg";
+    const QString cachePath = ArtistCoverPaths::cachePathFor(m_currentArtist);
 
     bool saved = false;
 
@@ -528,6 +634,9 @@ void ArtistCoverDownloader::saveCover(const QByteArray& data)
         finishCurrent(false);
         return;
     }
+
+    // Success — clear any negative-cache marker (cover exists after all)
+    QFile::remove(ArtistCoverPaths::failedPathFor(m_currentArtist));
 
     // Invalidate the CoverRepository cache for this track so fooyin picks up the new file
     if(m_guiContext && m_guiContext->coverRepository) {

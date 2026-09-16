@@ -10,6 +10,6 @@
                   "You should have received a copy of the GNU General Public License along with Album Mosaic Plugin.  If not, see <http://www.gnu.org/licenses/>"
                 ],
     "Category" : "Widgets",
-    "Description" : "Album art mosaic with multiple animations, filtering, and playback controls",
+    "Description" : "Album and artist art mosaics with multiple animations, filtering, and playback controls",
     "Url" : "https://github.com/dewiweb/fooyin-album-mosaic-plugin"
 }

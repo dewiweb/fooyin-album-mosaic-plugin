@@ -33,13 +33,17 @@ class SettingsManager;
 class MusicLibrary;
 }
 
-class AlbumMosaicSettingsDialog : public QDialog
+// Settings dialog shared by the album and artist mosaic widgets.
+// settingsPrefix selects the settings namespace ("AlbumMosaic"/"ArtistMosaic");
+// artistMode enables the artist-only options (auto-download covers).
+class MosaicSettingsDialog : public QDialog
 {
     Q_OBJECT
 
 public:
-    explicit AlbumMosaicSettingsDialog(Fooyin::SettingsManager* settingsManager, Fooyin::MusicLibrary* library, QWidget* parent = nullptr);
-    ~AlbumMosaicSettingsDialog() override;
+    explicit MosaicSettingsDialog(Fooyin::SettingsManager* settingsManager, Fooyin::MusicLibrary* library,
+                                  const QString& settingsPrefix, bool artistMode, QWidget* parent = nullptr);
+    ~MosaicSettingsDialog() override;
 
 private slots:
     void applySettings();
@@ -50,10 +54,12 @@ private:
     void saveSettings();
     void populateFiltersFromLibrary();
     void updateBgColorButton();
-    void rebuildSortCombo();
+    QString key(const QString& name) const;
 
     Fooyin::SettingsManager* m_settingsManager;
     Fooyin::MusicLibrary* m_library;
+    QString m_settingsPrefix;
+    bool m_artistMode;
     QCheckBox* m_enableAnimCheckbox;
     QSpinBox* m_columnCountSpinBox;
     QComboBox* m_genreComboBox;
@@ -62,7 +68,6 @@ private:
     QComboBox* m_animSpeedComboBox;
     QComboBox* m_animScopeComboBox;
     QComboBox* m_sortModeComboBox;
-    QComboBox* m_displayModeComboBox;
     QCheckBox* m_autoDownloadCheckbox;
     QPushButton* m_bgColorButton;
     QColor m_bgColor;

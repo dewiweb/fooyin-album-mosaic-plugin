@@ -20,6 +20,7 @@
 #include "albummosaicplugin.h"
 
 #include "albummosaicwidget.h"
+#include "artistmosaicwidget.h"
 #include "artistcoverdownloader.h"
 
 #include <gui/widgetprovider.h>
@@ -30,19 +31,22 @@ void AlbumMosaicPlugin::initialise(const Fooyin::CorePluginContext& context)
 {
     m_core = std::make_unique<Fooyin::CorePluginContext>(context);
 
-    // Create settings for the plugin
+    // Create settings for both widgets — each has its own namespace so their
+    // sort/column/filter preferences stay independent.
     if(context.settingsManager) {
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/EnableAnim"), true);
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/ColumnCount"), 10);
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/GenreFilter"), QString());
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/ArtistFilter"), QString());
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/AnimType"), QStringLiteral("Flip3D"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/AnimSpeed"), QStringLiteral("Medium"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/AnimScope"), QStringLiteral("Single"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/BgColor"), QStringLiteral("#000000"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/SortMode"), QStringLiteral("Random"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/DisplayMode"), QStringLiteral("Album"));
-        context.settingsManager->createSetting(QStringLiteral("AlbumMosaic/AutoDownloadArtistCovers"), false);
+        for(const char* prefix : {"AlbumMosaic", "ArtistMosaic"}) {
+            const QString p = QString::fromLatin1(prefix);
+            context.settingsManager->createSetting(p + QStringLiteral("/EnableAnim"), true);
+            context.settingsManager->createSetting(p + QStringLiteral("/ColumnCount"), 10);
+            context.settingsManager->createSetting(p + QStringLiteral("/GenreFilter"), QString());
+            context.settingsManager->createSetting(p + QStringLiteral("/ArtistFilter"), QString());
+            context.settingsManager->createSetting(p + QStringLiteral("/AnimType"), QStringLiteral("Flip3D"));
+            context.settingsManager->createSetting(p + QStringLiteral("/AnimSpeed"), QStringLiteral("Medium"));
+            context.settingsManager->createSetting(p + QStringLiteral("/AnimScope"), QStringLiteral("Single"));
+            context.settingsManager->createSetting(p + QStringLiteral("/BgColor"), QStringLiteral("#000000"));
+            context.settingsManager->createSetting(p + QStringLiteral("/SortMode"), QStringLiteral("Random"));
+        }
+        context.settingsManager->createSetting(QStringLiteral("ArtistMosaic/AutoDownloadArtistCovers"), false);
     }
 }
 
@@ -60,5 +64,6 @@ void AlbumMosaicPlugin::initialise(const Fooyin::GuiPluginContext& context)
     // Create the shared artist cover downloader (singleton at plugin level)
     m_artistCoverDownloader = new ArtistCoverDownloader(m_core.get(), m_context, this);
 
-    context.widgetProvider->registerWidget("AlbumMosaic", [this]() { return new AlbumMosaicWidget(m_context, m_core.get(), m_coverProvider, m_artistCoverDownloader); }, "Album Mosaic");
+    context.widgetProvider->registerWidget("AlbumMosaic", [this]() { return new AlbumMosaicWidget(m_context, m_core.get(), m_coverProvider); }, "Album Mosaic");
+    context.widgetProvider->registerWidget("ArtistMosaic", [this]() { return new ArtistMosaicWidget(m_context, m_core.get(), m_coverProvider, m_artistCoverDownloader); }, "Artist Mosaic");
 }

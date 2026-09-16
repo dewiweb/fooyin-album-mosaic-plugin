@@ -17,7 +17,7 @@
  *
  */
 
-#include "albummosaicsettingsdialog.h"
+#include "mosaicsettingsdialog.h"
 
 #include <utils/settings/settingsmanager.h>
 #include <core/library/musiclibrary.h>
@@ -31,10 +31,13 @@
 #include <QLineEdit>
 #include <QColorDialog>
 
-AlbumMosaicSettingsDialog::AlbumMosaicSettingsDialog(Fooyin::SettingsManager* settingsManager, Fooyin::MusicLibrary* library, QWidget* parent)
+MosaicSettingsDialog::MosaicSettingsDialog(Fooyin::SettingsManager* settingsManager, Fooyin::MusicLibrary* library,
+                                           const QString& settingsPrefix, bool artistMode, QWidget* parent)
     : QDialog{parent}
     , m_settingsManager{settingsManager}
     , m_library{library}
+    , m_settingsPrefix{settingsPrefix}
+    , m_artistMode{artistMode}
     , m_enableAnimCheckbox{new QCheckBox(tr("Enable Animation"), this)}
     , m_columnCountSpinBox{new QSpinBox(this)}
     , m_genreComboBox{new QComboBox(this)}
@@ -43,36 +46,23 @@ AlbumMosaicSettingsDialog::AlbumMosaicSettingsDialog(Fooyin::SettingsManager* se
     , m_animSpeedComboBox{new QComboBox(this)}
     , m_animScopeComboBox{new QComboBox(this)}
     , m_sortModeComboBox{new QComboBox(this)}
-    , m_displayModeComboBox{new QComboBox(this)}
     , m_autoDownloadCheckbox{new QCheckBox(tr("Auto-download missing artist covers"), this)}
     , m_bgColorButton{new QPushButton(this)}
     , m_bgColor{Qt::black}
 {
-    setWindowTitle(tr("Album Mosaic Settings"));
+    setWindowTitle(m_artistMode ? tr("Artist Mosaic Settings") : tr("Album Mosaic Settings"));
 
     auto* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(10, 10, 10, 10);
     mainLayout->setSpacing(10);
 
-    // Display mode group
-    auto* modeGroup = new QGroupBox(tr("Display Mode"), this);
-    auto* modeLayout = new QVBoxLayout(modeGroup);
-
-    auto* modeComboLayout = new QHBoxLayout();
-    modeComboLayout->addWidget(new QLabel(tr("Cover Type:"), this));
-    m_displayModeComboBox->addItem(tr("Album Covers"), QStringLiteral("Album"));
-    m_displayModeComboBox->addItem(tr("Artist Covers"), QStringLiteral("Artist"));
-    modeComboLayout->addWidget(m_displayModeComboBox);
-    modeLayout->addLayout(modeComboLayout);
-
-    // Rebuild sort combo when display mode changes — Year and Rating are
-    // album-centric and don't apply to artists.
-    connect(m_displayModeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &AlbumMosaicSettingsDialog::rebuildSortCombo);
-
-    modeLayout->addWidget(m_autoDownloadCheckbox);
-
-    mainLayout->addWidget(modeGroup);
+    // Artist-specific options (auto-download) — album mode has none
+    if(m_artistMode) {
+        auto* modeGroup = new QGroupBox(tr("Artist Covers"), this);
+        auto* modeLayout = new QVBoxLayout(modeGroup);
+        modeLayout->addWidget(m_autoDownloadCheckbox);
+        mainLayout->addWidget(modeGroup);
+    }
 
     // Animation settings group
     auto* animGroup = new QGroupBox(tr("Animation"), this);
@@ -121,7 +111,26 @@ AlbumMosaicSettingsDialog::AlbumMosaicSettingsDialog(Fooyin::SettingsManager* se
 
     auto* sortLayout = new QHBoxLayout();
     sortLayout->addWidget(new QLabel(tr("Sort By:"), this));
-    // Items are rebuilt per display mode via rebuildSortCombo().
+    // Sort modes are fixed per widget type — Year and Rating are album-centric.
+    struct SortEntry { QString label; QString key; };
+    const QList<SortEntry> albumModes = {
+        {tr("Random"),                        QStringLiteral("Random")},
+        {tr("Alphabetical"),                  QStringLiteral("Alphabetical")},
+        {tr("Year (newest first)"),           QStringLiteral("YearDesc")},
+        {tr("Year (oldest first)"),           QStringLiteral("Year")},
+        {tr("Rating (highest first)"),        QStringLiteral("Rating")},
+        {tr("Play Count (most played)"),      QStringLiteral("PlayCount")},
+        {tr("Recently Played"),               QStringLiteral("Recent")},
+    };
+    const QList<SortEntry> artistModes = {
+        {tr("Random"),                        QStringLiteral("Random")},
+        {tr("Alphabetical"),                  QStringLiteral("Alphabetical")},
+        {tr("Play Count (most played)"),      QStringLiteral("PlayCount")},
+        {tr("Recently Played"),               QStringLiteral("Recent")},
+    };
+    for(const auto& e : (m_artistMode ? artistModes : albumModes)) {
+        m_sortModeComboBox->addItem(e.label, e.key);
+    }
     sortLayout->addWidget(m_sortModeComboBox);
     gridLayout->addLayout(sortLayout);
 
@@ -171,7 +180,7 @@ AlbumMosaicSettingsDialog::AlbumMosaicSettingsDialog(Fooyin::SettingsManager* se
     auto* buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, this);
     mainLayout->addWidget(buttonBox);
 
-    connect(buttonBox, &QDialogButtonBox::accepted, this, &AlbumMosaicSettingsDialog::applySettings);
+    connect(buttonBox, &QDialogButtonBox::accepted, this, &MosaicSettingsDialog::applySettings);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttonBox, &QDialogButtonBox::clicked, this, [this, buttonBox](QAbstractButton* button) {
         if(buttonBox->buttonRole(button) == QDialogButtonBox::ResetRole) {
@@ -182,9 +191,14 @@ AlbumMosaicSettingsDialog::AlbumMosaicSettingsDialog(Fooyin::SettingsManager* se
     loadSettings();
 }
 
-AlbumMosaicSettingsDialog::~AlbumMosaicSettingsDialog() = default;
+MosaicSettingsDialog::~MosaicSettingsDialog() = default;
 
-void AlbumMosaicSettingsDialog::updateBgColorButton()
+QString MosaicSettingsDialog::key(const QString& name) const
+{
+    return m_settingsPrefix + QStringLiteral("/") + name;
+}
+
+void MosaicSettingsDialog::updateBgColorButton()
 {
     // Show the color as the button's background, with hex code as text
     m_bgColorButton->setText(m_bgColor.name());
@@ -193,7 +207,7 @@ void AlbumMosaicSettingsDialog::updateBgColorButton()
         .arg(m_bgColor.lightness() > 128 ? "black" : "white"));
 }
 
-void AlbumMosaicSettingsDialog::populateFiltersFromLibrary()
+void MosaicSettingsDialog::populateFiltersFromLibrary()
 {
     if(!m_library) {
         return;
@@ -238,23 +252,18 @@ void AlbumMosaicSettingsDialog::populateFiltersFromLibrary()
     }
 }
 
-void AlbumMosaicSettingsDialog::loadSettings()
+void MosaicSettingsDialog::loadSettings()
 {
     if(!m_settingsManager) {
         return;
     }
 
-    m_enableAnimCheckbox->setChecked(m_settingsManager->value(QStringLiteral("AlbumMosaic/EnableAnim")).toBool());
-    m_columnCountSpinBox->setValue(m_settingsManager->value(QStringLiteral("AlbumMosaic/ColumnCount")).toInt());
+    m_enableAnimCheckbox->setChecked(m_settingsManager->value(key(QStringLiteral("EnableAnim"))).toBool());
+    m_columnCountSpinBox->setValue(m_settingsManager->value(key(QStringLiteral("ColumnCount"))).toInt());
 
-    QString displayMode = m_settingsManager->value(QStringLiteral("AlbumMosaic/DisplayMode")).toString();
-    int modeIndex = m_displayModeComboBox->findData(displayMode);
-    if(modeIndex >= 0) {
-        m_displayModeComboBox->setCurrentIndex(modeIndex);
-    }
-    m_autoDownloadCheckbox->setChecked(m_settingsManager->value(QStringLiteral("AlbumMosaic/AutoDownloadArtistCovers")).toBool());
+    m_autoDownloadCheckbox->setChecked(m_settingsManager->value(key(QStringLiteral("AutoDownloadArtistCovers"))).toBool());
 
-    QString genreFilter = m_settingsManager->value(QStringLiteral("AlbumMosaic/GenreFilter")).toString();
+    QString genreFilter = m_settingsManager->value(key(QStringLiteral("GenreFilter"))).toString();
     int index = m_genreComboBox->findData(genreFilter);
     if(index >= 0) {
         m_genreComboBox->setCurrentIndex(index);
@@ -263,7 +272,7 @@ void AlbumMosaicSettingsDialog::loadSettings()
         m_genreComboBox->setCurrentIndex(m_genreComboBox->count() - 1);
     }
 
-    QString artistFilter = m_settingsManager->value(QStringLiteral("AlbumMosaic/ArtistFilter")).toString();
+    QString artistFilter = m_settingsManager->value(key(QStringLiteral("ArtistFilter"))).toString();
     index = m_artistComboBox->findData(artistFilter);
     if(index >= 0) {
         m_artistComboBox->setCurrentIndex(index);
@@ -272,109 +281,67 @@ void AlbumMosaicSettingsDialog::loadSettings()
         m_artistComboBox->setCurrentIndex(m_artistComboBox->count() - 1);
     }
 
-    QString animType = m_settingsManager->value(QStringLiteral("AlbumMosaic/AnimType")).toString();
+    QString animType = m_settingsManager->value(key(QStringLiteral("AnimType"))).toString();
     index = m_animTypeComboBox->findData(animType);
     if(index >= 0) {
         m_animTypeComboBox->setCurrentIndex(index);
     }
 
-    QString animSpeed = m_settingsManager->value(QStringLiteral("AlbumMosaic/AnimSpeed")).toString();
+    QString animSpeed = m_settingsManager->value(key(QStringLiteral("AnimSpeed"))).toString();
     index = m_animSpeedComboBox->findData(animSpeed);
     if(index >= 0) {
         m_animSpeedComboBox->setCurrentIndex(index);
     }
 
-    QString animScope = m_settingsManager->value(QStringLiteral("AlbumMosaic/AnimScope")).toString();
+    QString animScope = m_settingsManager->value(key(QStringLiteral("AnimScope"))).toString();
     index = m_animScopeComboBox->findData(animScope);
     if(index >= 0) {
         m_animScopeComboBox->setCurrentIndex(index);
     }
 
-    m_bgColor = QColor(m_settingsManager->value(QStringLiteral("AlbumMosaic/BgColor")).toString());
+    m_bgColor = QColor(m_settingsManager->value(key(QStringLiteral("BgColor"))).toString());
     if(!m_bgColor.isValid()) m_bgColor = Qt::black;
     updateBgColorButton();
 
-    // rebuildSortCombo() (called by the display-mode signal) sets the items,
-    // then we restore the saved sort if it's still valid for this mode.
-    rebuildSortCombo();
-    const QString sortMode = m_settingsManager->value(QStringLiteral("AlbumMosaic/SortMode")).toString();
+    QString sortMode = m_settingsManager->value(key(QStringLiteral("SortMode"))).toString();
+    if(sortMode.isEmpty()) {
+        sortMode = m_artistMode ? QStringLiteral("Alphabetical") : QStringLiteral("Random");
+    }
     const int sortIdx = m_sortModeComboBox->findData(sortMode);
     if(sortIdx >= 0) {
         m_sortModeComboBox->setCurrentIndex(sortIdx);
     }
 }
 
-void AlbumMosaicSettingsDialog::rebuildSortCombo()
-{
-    if(!m_sortModeComboBox || !m_displayModeComboBox) {
-        return;
-    }
-    QSignalBlocker blocker(m_sortModeComboBox);
-    const QString currentData = m_sortModeComboBox->currentData().toString();
-    m_sortModeComboBox->clear();
-
-    const bool isArtist = (m_displayModeComboBox->currentData().toString() == QLatin1String("Artist"));
-
-    // Album mode: all sort modes. Artist mode: no Year or Rating (album-centric).
-    struct SortEntry { QString label; QString key; };
-    const QList<SortEntry> albumModes = {
-        {tr("Random"),                        QStringLiteral("Random")},
-        {tr("Alphabetical"),                  QStringLiteral("Alphabetical")},
-        {tr("Year (newest first)"),           QStringLiteral("YearDesc")},
-        {tr("Year (oldest first)"),           QStringLiteral("Year")},
-        {tr("Rating (highest first)"),        QStringLiteral("Rating")},
-        {tr("Play Count (most played)"),      QStringLiteral("PlayCount")},
-        {tr("Recently Played"),               QStringLiteral("Recent")},
-    };
-    const QList<SortEntry> artistModes = {
-        {tr("Random"),                        QStringLiteral("Random")},
-        {tr("Alphabetical"),                  QStringLiteral("Alphabetical")},
-        {tr("Play Count (most played)"),      QStringLiteral("PlayCount")},
-        {tr("Recently Played"),               QStringLiteral("Recent")},
-    };
-
-    for(const auto& e : (isArtist ? artistModes : albumModes)) {
-        m_sortModeComboBox->addItem(e.label, e.key);
-    }
-
-    // Restore selection if still valid, else Random.
-    int idx = m_sortModeComboBox->findData(currentData);
-    if(idx < 0) {
-        idx = m_sortModeComboBox->findData(QStringLiteral("Random"));
-    }
-    if(idx >= 0) {
-        m_sortModeComboBox->setCurrentIndex(idx);
-    }
-}
-
-void AlbumMosaicSettingsDialog::saveSettings()
+void MosaicSettingsDialog::saveSettings()
 {
     if(!m_settingsManager) {
         return;
     }
 
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/EnableAnim"), m_enableAnimCheckbox->isChecked());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/ColumnCount"), m_columnCountSpinBox->value());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/GenreFilter"), m_genreComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/ArtistFilter"), m_artistComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/AnimType"), m_animTypeComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/AnimSpeed"), m_animSpeedComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/AnimScope"), m_animScopeComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/BgColor"), m_bgColor.name());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/SortMode"), m_sortModeComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/DisplayMode"), m_displayModeComboBox->currentData().toString());
-    m_settingsManager->set(QStringLiteral("AlbumMosaic/AutoDownloadArtistCovers"), m_autoDownloadCheckbox->isChecked());
+    m_settingsManager->set(key(QStringLiteral("EnableAnim")), m_enableAnimCheckbox->isChecked());
+    m_settingsManager->set(key(QStringLiteral("ColumnCount")), m_columnCountSpinBox->value());
+    m_settingsManager->set(key(QStringLiteral("GenreFilter")), m_genreComboBox->currentData().toString());
+    m_settingsManager->set(key(QStringLiteral("ArtistFilter")), m_artistComboBox->currentData().toString());
+    m_settingsManager->set(key(QStringLiteral("AnimType")), m_animTypeComboBox->currentData().toString());
+    m_settingsManager->set(key(QStringLiteral("AnimSpeed")), m_animSpeedComboBox->currentData().toString());
+    m_settingsManager->set(key(QStringLiteral("AnimScope")), m_animScopeComboBox->currentData().toString());
+    m_settingsManager->set(key(QStringLiteral("BgColor")), m_bgColor.name());
+    m_settingsManager->set(key(QStringLiteral("SortMode")), m_sortModeComboBox->currentData().toString());
+    if(m_artistMode) {
+        m_settingsManager->set(key(QStringLiteral("AutoDownloadArtistCovers")), m_autoDownloadCheckbox->isChecked());
+    }
 
     m_settingsManager->storeSettings();
 }
 
-void AlbumMosaicSettingsDialog::applySettings()
+void MosaicSettingsDialog::applySettings()
 {
     saveSettings();
     accept();
 }
 
-void AlbumMosaicSettingsDialog::restoreDefaults()
+void MosaicSettingsDialog::restoreDefaults()
 {
     m_enableAnimCheckbox->setChecked(true);
     m_columnCountSpinBox->setValue(10);
@@ -383,8 +350,11 @@ void AlbumMosaicSettingsDialog::restoreDefaults()
     m_animTypeComboBox->setCurrentIndex(0);
     m_animSpeedComboBox->setCurrentIndex(1); // Medium
     m_animScopeComboBox->setCurrentIndex(0); // Single
-    m_sortModeComboBox->setCurrentIndex(0); // Random
-    m_displayModeComboBox->setCurrentIndex(0); // Album (triggers rebuildSortCombo)
+    // Default sort: alphabetical for artists (letter bar usable out of the
+    // box), random for albums
+    const int sortIdx = m_sortModeComboBox->findData(
+        m_artistMode ? QStringLiteral("Alphabetical") : QStringLiteral("Random"));
+    m_sortModeComboBox->setCurrentIndex(sortIdx >= 0 ? sortIdx : 0);
     m_autoDownloadCheckbox->setChecked(false);
     m_bgColor = Qt::black;
     updateBgColorButton();

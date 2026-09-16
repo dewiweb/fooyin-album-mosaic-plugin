@@ -18,10 +18,17 @@ create_fooyin_plugin(
     DEPENDS Fooyin::Gui Fooyin::Core
     SOURCES albummosaicplugin.cpp
             albummosaicplugin.h
+            mosaicwidgetbase.cpp
+            mosaicwidgetbase.h
+            mosaicwidgetbase_anim.cpp
+            mosaicwidgetbase_paint.cpp
             albummosaicwidget.cpp
             albummosaicwidget.h
-            albummosaicsettingsdialog.cpp
-            albummosaicsettingsdialog.h
+            artistmosaicwidget.cpp
+            artistmosaicwidget.h
+            mosaicsettingsdialog.cpp
+            mosaicsettingsdialog.h
             artistcoverdownloader.cpp
             artistcoverdownloader.h
+            artistcoverpaths.h
 )

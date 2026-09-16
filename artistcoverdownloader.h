@@ -48,6 +48,11 @@ public:
     // Download a single artist's cover immediately (user-triggered from context menu).
     void downloadSingleArtist(const QString& artistName, const Fooyin::Track& track);
 
+    // On-demand download (Lollypop-style): called when a visible tile has no
+    // cover. No-op if the artist is already queued/running or previously
+    // failed — the .none negative-cache marker prevents retry storms.
+    void enqueueArtist(const QString& artistName, const Fooyin::Track& track);
+
     void cancel();
 
 signals:
@@ -63,7 +68,10 @@ private:
     // Deezer: fast single-request search (primary source)
     void searchDeezer();
     void handleDeezerReply();
-    // Discogs: slower 3-request flow (fallback)
+    // AudioDB: free single-request search (secondary source)
+    void searchAudioDb();
+    void handleAudioDbReply();
+    // Discogs: slower 3-request flow (last-resort fallback)
     void searchArtist();
     void handleSearchReply();
     void fetchArtistProfile(const QString& resourceUrl);
@@ -79,6 +87,9 @@ private:
     // Deezer API (no auth needed, returns image URL directly in search response)
     static constexpr const char* DeezerSearchUrl = "https://api.deezer.com/search/artist/";
 
+    // AudioDB free public tier (documented key "2", single request, no auth)
+    static constexpr const char* AudioDbSearchUrl = "https://theaudiodb.com/api/v1/json/2/search.php";
+
     // Discogs API credentials (same as fooyin's DiscogsArtwork source)
     static constexpr const char* SearchUrl = "https://api.discogs.com/database/search";
     static constexpr const char* AccessKeyB64 = "RmxzdXNwWkN5V2liZHJ3aHh1YlA=";
@@ -87,12 +98,15 @@ private:
     QString m_apiKey;
     QString m_secret;
 
-    // Queue of artists to process
+    // Queue of artists to process (front = priority, on-demand requests)
     QList<QPair<QString, Fooyin::Track>> m_queue;
+    QSet<QString> m_queuedArtists; // dedup for enqueueArtist/downloadMissing
     int m_totalCount{0};
     int m_doneCount{0};
     bool m_running{false};
-    bool m_triedDeezer{false};
+    // Source state machine for the current artist: Deezer → AudioDB → Discogs
+    enum class Source { Deezer, AudioDb, Discogs };
+    Source m_source{Source::Deezer};
 
     // Current artist being processed
     QString m_currentArtist;

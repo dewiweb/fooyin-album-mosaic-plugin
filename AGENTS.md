@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Fooyin plugin displaying an infinite scrolling mosaic of album covers with 3D flip animation, genre/artist filtering, and click-to-play.
+Fooyin plugin registering two cover-mosaic widgets (album + artist) with infinite scrolling, 3D flip animations, genre/artist filtering, and click-to-play.
 
 - **Repository**: https://github.com/dewiweb/fooyin-album-mosaic-plugin
 - **Language**: C++ (Qt6)
@@ -84,46 +84,56 @@ flatpak override --user org.fooyin.fooyin --filesystem=~/.local/lib/fooyin
 
 ### File Structure
 
-- `albummosaicplugin.h/cpp` — Plugin entry point (registers widget, creates CoverProvider, owns shared ArtistCoverDownloader)
-- `albummosaicwidget.h/cpp` — Main widget (rendering, scroll, flip animation, click handling, context menu, filters, Artist mode)
-- `albummosaicsettingsdialog.h/cpp` — Settings dialog (display mode, flip, columns, filters)
-- `artistcoverdownloader.h/cpp` — Discogs artist cover downloader (shared singleton, saves to 3 locations)
+- `albummosaicplugin.h/cpp` — Plugin entry point (registers both widgets, creates CoverProvider, owns shared ArtistCoverDownloader)
+- `mosaicwidgetbase.h/cpp` — Shared mosaic infrastructure (infinite scroll, context menu, settings). Mode-specific behaviour goes through pure virtual hooks (`loadItems`, `coverType`, `itemKeyForParts`, `fetchCover`, `onCoverAdded`, `tracksForItem`, `drawPlaceholder`, `availableSortModes`, `circularTiles`, `settingsPrefix`, ...)
+- `mosaicwidgetbase_anim.cpp` — Same class, split unit: cover-swap animation system (batch building, candidate sampling, Flip3D/Crossfade/Slide/Zoom/PageCurl triggers)
+- `mosaicwidgetbase_paint.cpp` — Same class, split unit: `paintEvent`, resize debounce, scaled-cover cache, visible-key tracking, fade-in
+- `albummosaicwidget.h/cpp` — Album mosaic: one square tile per album (`album|albumArtist` key, `Track::Cover::Front`)
+- `artistmosaicwidget.h/cpp` — Artist mosaic: one circular avatar tile per artist (`albumArtist` key, `Track::Cover::Artist`, cover sync + downloader)
+- `artistcoverpaths.h` — Inline helpers for the md5-keyed artist-cover store (`cachePathFor`, `failedPathFor`, `markFailed`, `normArtistDirName`) shared by widget + downloader
+- `mosaicsettingsdialog.h/cpp` — Shared settings dialog parameterized by settings prefix + artist flag
+- `artistcoverdownloader.h/cpp` — Artist cover downloader (shared singleton, source chain Deezer → AudioDB → Discogs)
 - `metadata.json` — Plugin metadata for Fooyin
 - `CMakeLists.txt` — Build configuration
 - `scripts/` — Build and test automation scripts
 
-### Artist Mode
+### Two Widgets, One Plugin
 
-The plugin supports a `DisplayMode` toggle (Album / Artist) accessible via the settings dialog or right-click context menu:
+The plugin registers **two independent widgets** in the layout editor:
 
-- **Album mode** (default): Groups tracks by album, shows front covers, click plays the album
-- **Artist mode**: Groups tracks by artist, shows artist covers, click plays all tracks by that artist
+- **`AlbumMosaic`** — groups tracks by album, square front covers, "Play Album"
+- **`ArtistMosaic`** — groups tracks by `albumArtist`, circular avatar tiles, "Play Artist" (all artist tracks sorted by album/track number)
 
-Artist covers are downloaded from Discogs (only source supporting `Track::Cover::Artist`) and saved to **three locations**:
+Each widget has its own settings namespace (`AlbumMosaic/*` vs `ArtistMosaic/*`) so sort/columns/filters stay independent. The former `DisplayMode` toggle was removed when the single widget split into two subclasses — layouts saved with `displayMode=Artist` reload as album mosaics; add an `ArtistMosaic` widget instead.
+
+Artist covers are resolved through a source chain **Deezer → AudioDB → Discogs** (fast single-request, no-auth sources first; throttled 3-request Discogs only as last resort — Lollypop pattern). Downloads are triggered two ways: a bulk `downloadMissing` pass and **on-demand** `enqueueArtist` calls when a visible tile has no cover (priority front-insert, deduped). Artists that fail on every source get a `<md5>.none` **negative-cache marker** so they are never re-queued — and a successful save clears it.
+
+Covers are saved to:
 
 | Location | Purpose | Found by |
 |----------|---------|----------|
 | `~/.local/share/fooyin/artistcovers/<md5(artist)>.jpg` | Plugin cache | Plugin fallback (always works) |
-| `<track_dir>/artist.jpg` | Fooyin native | `%path%/artist.*` (default config) |
-| `<artist_parent_dir>/artist.jpg` | Other players | Convention (MusicBee, MediaMonkey) |
+| `<track_dir>/artist.jpg` | Fooyin native | `%path%/artist.*` (default config) — only when the dir holds a single artist |
+| `<artist_parent_dir>/artist.jpg` | Other players | Convention (MusicBee, MediaMonkey) — only when the parent dir is named after the artist |
+
+Directories shared by several artists (compilations) are detected from ALL library tracks: `artist.jpg` there is ambiguous, so `PreferEmbedded` is used and the downloader never writes to such dirs.
 
 The downloader is a **shared singleton** owned by `AlbumMosaicPlugin` — multiple widget instances share one queue, preventing duplicate downloads.
 
 ### Plugin Settings
 
-Global defaults in `AlbumMosaic/*`; per-widget config is serialized in the layout via `saveLayoutData`/`loadLayoutData` and wins over these defaults.
+Global defaults in `AlbumMosaic/*` and `ArtistMosaic/*`; per-widget config is serialized in the layout via `saveLayoutData`/`loadLayoutData` and wins over these defaults.
 
-- `AlbumMosaic/DisplayMode` (string) — `Album` (default) or `Artist`
-- `AlbumMosaic/AutoDownloadArtistCovers` (bool) — Auto-download missing artist covers on startup
-- `AlbumMosaic/EnableAnim` (bool) — Enable/disable cover-swap animation
-- `AlbumMosaic/AnimType` (string) — `Flip3D` (default), `Crossfade`, `Slide`, `Zoom`, `PageCurl`, `Random`
-- `AlbumMosaic/AnimSpeed` (string) — `Fast`, `Medium` (default), `Slow`
-- `AlbumMosaic/AnimScope` (string) — `Single` (default), `Multiple`, `Wave`
-- `AlbumMosaic/ColumnCount` (int) — Number of columns in the grid
-- `AlbumMosaic/SortMode` (string) — `Random` (default), `Alphabetical`, `Year`, `YearDesc`, `Rating`, `PlayCount`, `Recent`
-- `AlbumMosaic/BgColor` (string) — Background color (hex)
-- `AlbumMosaic/GenreFilter` (string) — Filter albums by genre
-- `AlbumMosaic/ArtistFilter` (string) — Filter albums by artist
+- `<prefix>/EnableAnim` (bool) — Enable/disable cover-swap animation
+- `<prefix>/AnimType` (string) — `Flip3D` (default), `Crossfade`, `Slide`, `Zoom`, `PageCurl`, `Random`
+- `<prefix>/AnimSpeed` (string) — `Fast`, `Medium` (default), `Slow`
+- `<prefix>/AnimScope` (string) — `Single` (default), `Multiple`, `Wave`
+- `<prefix>/ColumnCount` (int) — Number of columns in the grid
+- `<prefix>/SortMode` (string) — `Random` (default), `Alphabetical`, `Year`, `YearDesc`, `Rating`, `PlayCount`, `Recent` (artist widget: no Year/Rating)
+- `<prefix>/BgColor` (string) — Background color (hex)
+- `<prefix>/GenreFilter` (string) — Filter by genre
+- `<prefix>/ArtistFilter` (string) — Filter by artist
+- `ArtistMosaic/AutoDownloadArtistCovers` (bool) — Auto-download missing artist covers on startup
 
 ### Key APIs Used
 
