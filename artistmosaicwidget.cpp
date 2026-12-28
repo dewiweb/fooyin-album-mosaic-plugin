@@ -18,6 +18,7 @@
  */
 
 #include "artistmosaicwidget.h"
+#include "mosaiclogging.h"
 #include "artistcoverdownloader.h"
 #include "artistcoverpaths.h"
 
@@ -120,11 +121,12 @@ void ArtistMosaicWidget::loadItems()
     Fooyin::TrackList tracks = m_coreContext->library->tracks();
 
     if(tracks.empty()) {
-        QTimer::singleShot(2000, this, [this]() { loadItems(); });
+        // tracksLoaded is emitted even for an empty library, so no polling is
+        // needed here. Clear any previously displayed items when the library
+        // genuinely becomes empty.
+        clearItems();
         return;
     }
-
-    const int oldCount = m_albums.size();
 
     m_albums.clear();
     m_albumTracksCache.clear();
@@ -137,7 +139,7 @@ void ArtistMosaicWidget::loadItems()
     m_sharedArtistDirs.clear();
 
     for(const Fooyin::Track& track : tracks) {
-        const QString albumArtist = track.albumArtist();
+        const QString albumArtist = track.effectiveAlbumArtist(true);
 
         if(albumArtist.isEmpty()) {
             continue;
@@ -178,7 +180,7 @@ void ArtistMosaicWidget::loadItems()
 
         // Skip if artist filter is set and track doesn't match
         if(!m_artistFilter.isEmpty()) {
-            if(!track.albumArtist().contains(m_artistFilter, Qt::CaseInsensitive)
+            if(!albumArtist.contains(m_artistFilter, Qt::CaseInsensitive)
                && !track.artist().contains(m_artistFilter, Qt::CaseInsensitive)) {
                 continue;
             }
@@ -217,11 +219,22 @@ void ArtistMosaicWidget::loadItems()
         m_albumTracksCache[artistKey].push_back(track);
     }
 
-    const bool setChanged = (m_albums.size() != oldCount);
+    // Compare item content, not just count or identity: replacing one artist
+    // tile with another or changing the representative file must still rebuild
+    // deterministic sort orders and cover associations.
+    QSet<QString> itemState;
+    for(const AlbumInfo& info : m_albums) {
+        itemState.insert(QStringList{
+            itemKey(info), info.album, info.albumArtist, info.filePath,
+            QString::number(info.track.year()),
+        }.join(QChar(31)));
+    }
+    const bool setChanged = itemState != m_itemState;
+    m_itemState = itemState;
 
     if(setChanged) {
         std::shuffle(m_albums.begin(), m_albums.end(), *QRandomGenerator::global());
-        qDebug() << "[ArtistMosaic] Loaded" << m_albums.size() << "artists from Fooyin library";
+        qCDebug(lcAlbumMosaic) << "[ArtistMosaic] Loaded" << m_albums.size() << "artists from Fooyin library";
         randomizeGrid();
     } else {
         updateMosaic();
@@ -263,22 +276,22 @@ QPixmap ArtistMosaicWidget::fetchCover(const AlbumInfo& info, const Fooyin::Thum
     // when the widget tree mutates concurrently). Artists whose cover is
     // already on disk never reach the repository at all.
     const QString md5 = ArtistCoverPaths::md5Key(info.albumArtist);
-    const QString parentDir = QDir(trackDir).absoluteFilePath("..");
+    const QString parentDir = ArtistCoverPaths::parentPathFor(trackDir);
     const QDir artistDir{parentDir};
 
-    // Search order: plugin cache > artist parent dir > track dir
-    // (track dir only when unambiguous — never in shared dirs;
-    //  parent dir in shared dirs only when it is named after the artist,
-    //  otherwise e.g. /Music/Compilations/artist.jpg would leak to
-    //  every artist with tracks below it)
+    // Search order: plugin cache > artist parent dir > track dir.
+    // Track dir files count only when unambiguous — never in shared dirs.
+    // Parent dir files count only when that parent is named after the artist;
+    // otherwise e.g. /Music/Compilations/artist.jpg would leak to every artist
+    // with tracks below it.
     QStringList candidates = {
         ArtistCoverPaths::cachePathFor(info.albumArtist),
         ArtistCoverPaths::cacheDir() + "/" + md5 + ".png",
     };
     QDir parentQDir{trackDir};
     parentQDir.cdUp();
-    const QString normArtist = normArtistDirName(info.albumArtist);
-    if(!sharedDir || (!normArtist.isEmpty() && normArtistDirName(parentQDir.dirName()) == normArtist)) {
+    const QString artistKey = ArtistCoverPaths::normalizedArtistKey(info.albumArtist);
+    if(!artistKey.isEmpty() && normArtistDirName(parentQDir.dirName()) == artistKey) {
         candidates << artistDir.absoluteFilePath("artist.jpg")
                    << artistDir.absoluteFilePath("artist.png");
     }
@@ -290,7 +303,7 @@ QPixmap ArtistMosaicWidget::fetchCover(const AlbumInfo& info, const Fooyin::Thum
     QPixmap cover;
     for(const QString& path : candidates) {
         if(QFile::exists(path) && cover.load(path)) {
-            qDebug() << "[MosaicDBG] fetchCover" << info.albumArtist << "-> file" << path;
+            qCDebug(lcAlbumMosaic) << "[MosaicDBG] fetchCover" << info.albumArtist << "-> file" << path;
             return cover;
         }
     }
@@ -308,7 +321,7 @@ QPixmap ArtistMosaicWidget::fetchCover(const AlbumInfo& info, const Fooyin::Thum
         cover = m_coverProvider->trackCoverThumbnail(info.track, coverSize, coverType());
     }
     if(isNoCoverPixmap(cover)) {
-        qDebug() << "[MosaicDBG] fetchCover" << info.albumArtist
+        qCDebug(lcAlbumMosaic) << "[MosaicDBG] fetchCover" << info.albumArtist
                  << "-> provider placeholder/miss (sharedDir:" << sharedDir << ")"
                  << (m_autoDownloadArtistCovers ? "enqueuing download" : "auto-download off");
         // Lollypop-style on-demand download: a visible tile with no cover
@@ -320,7 +333,7 @@ QPixmap ArtistMosaicWidget::fetchCover(const AlbumInfo& info, const Fooyin::Thum
         return {};
     }
 
-    qDebug() << "[MosaicDBG] fetchCover" << info.albumArtist << "-> provider cover"
+    qCDebug(lcAlbumMosaic) << "[MosaicDBG] fetchCover" << info.albumArtist << "-> provider cover"
              << cover.cacheKey();
     return cover;
 }
@@ -333,14 +346,14 @@ void ArtistMosaicWidget::onCoverAdded(const Fooyin::Track& track, int itemIndex)
     // each trackHasCover/trackCoverThumbnailAsync spawns a QtConcurrent
     // worker that calls windowDpr(), which traverses the widget tree
     // unsafely — a burst of them makes the fooyin race much likelier.
-    const QString artistKey = ArtistCoverPaths::normalizedArtistKey(track.albumArtist());
+    const QString artistKey = ArtistCoverPaths::normalizedArtistKey(track.effectiveAlbumArtist(true));
     Q_UNUSED(itemIndex)
     if(!m_coverSyncEnabled || artistKey.isEmpty() || m_coverSyncPending.contains(artistKey)) {
         return;
     }
     m_coverSyncPending.insert(artistKey);
     m_coverSyncQueue.append({artistKey, track});
-    qDebug() << "[MosaicDBG] coverSync queued:" << artistKey
+    qCDebug(lcAlbumMosaic) << "[MosaicDBG] coverSync queued:" << artistKey
              << "(queue:" << m_coverSyncQueue.size() << ")";
     if(!m_coverSyncTimer) {
         m_coverSyncTimer = new QTimer(this);
@@ -376,7 +389,7 @@ void ArtistMosaicWidget::processCoverSync()
             if(idx < 0 || idx >= m_albums.size()) {
                 return;
             }
-            qDebug() << "[ArtistMosaic] coverSync" << artistKey << "hasCover:" << hasCover
+            qCDebug(lcAlbumMosaic) << "[ArtistMosaic] coverSync" << artistKey << "hasCover:" << hasCover
                      << "cacheExists:" << QFile::exists(cachePath)
                      << "synced:" << m_syncedArtistKeys.contains(artistKey);
             if(!hasCover) {
@@ -386,7 +399,7 @@ void ArtistMosaicWidget::processCoverSync()
                 // fooyin's trackHasCover can't see those, and deleting them
                 // caused a download→coverAdded→delete→re-download flicker loop.
                 if(!m_syncedArtistKeys.contains(artistKey)) {
-                    qDebug() << "[ArtistMosaic] coverSync: no artist art in fooyin for"
+                    qCDebug(lcAlbumMosaic) << "[ArtistMosaic] coverSync: no artist art in fooyin for"
                              << artistKey << "— keeping plugin-cached cover (not synced art)";
                     return;
                 }
@@ -397,18 +410,18 @@ void ArtistMosaicWidget::processCoverSync()
                 }
                 if(!cached.isEmpty()) {
                     const QString trackDir = QFileInfo(m_albums[idx].track.filepath()).absolutePath();
-                    const QString parentDir = QDir(trackDir).absoluteFilePath("..");
+                    const QString parentDir = ArtistCoverPaths::parentPathFor(trackDir);
                     for(const QString& dirPath : {trackDir, parentDir}) {
                         const QString artistJpg = QDir(dirPath).absoluteFilePath("artist.jpg");
                         if(QFile af{artistJpg}; af.open(QIODevice::ReadOnly) && af.readAll() == cached) {
                             af.close();
                             QFile::remove(artistJpg);
-                            qDebug() << "[ArtistMosaic] coverSync: removed synced artist.jpg" << artistJpg;
+                            qCDebug(lcAlbumMosaic) << "[ArtistMosaic] coverSync: removed synced artist.jpg" << artistJpg;
                         }
                     }
                 }
                 QFile::remove(cachePath);
-                qDebug() << "[ArtistMosaic] coverSync: removed synced cache" << cachePath;
+                qCDebug(lcAlbumMosaic) << "[ArtistMosaic] coverSync: removed synced cache" << cachePath;
                 m_scaledCache.remove(idx);
                 m_coverMissing.insert(idx);
                 requestRepaint();
@@ -450,7 +463,7 @@ void ArtistMosaicWidget::processCoverSync()
                             m_syncedArtistKeys.insert(artistKey); // sync-written → removable on later hasCover=false
                             m_scaledCache.remove(idx2);
                             m_coverMissing.remove(idx2);
-                            qDebug() << "[ArtistMosaic] coverSync: saved attached artist art for" << artistKey;
+                            qCDebug(lcAlbumMosaic) << "[ArtistMosaic] coverSync: saved attached artist art for" << artistKey;
                             requestRepaint();
                         }
                     });
@@ -464,10 +477,7 @@ Fooyin::TrackList ArtistMosaicWidget::tracksForItem(const AlbumInfo& info) const
     if(m_albumTracksCache.contains(artistKey)) {
         Fooyin::TrackList tracks = m_albumTracksCache[artistKey];
         // Sort by album then track number so playback follows disc order
-        std::sort(tracks.begin(), tracks.end(), [](const Fooyin::Track& a, const Fooyin::Track& b) {
-            if(a.album() != b.album()) return a.album() < b.album();
-            return a.trackNumber() < b.trackNumber();
-        });
+        std::sort(tracks.begin(), tracks.end(), &MosaicWidgetBase::compareTracksForPlayback);
         return tracks;
     }
     return {};
@@ -565,7 +575,7 @@ void ArtistMosaicWidget::onArtistCoverDownloaded(const QString& artist)
     // normalized identity — normalize before lookup.
     const int artistIndex = m_albumKeyToIndex.value(
         ArtistCoverPaths::normalizedArtistKey(artist), -1);
-    qDebug() << "[MosaicDBG] coverDownloaded:" << artist << "-> item" << artistIndex
+    qCDebug(lcAlbumMosaic) << "[MosaicDBG] coverDownloaded:" << artist << "-> item" << artistIndex
              << "visible:" << m_currentGridIndices.contains(artistIndex);
     if(artistIndex >= 0) {
         m_scaledCache.remove(artistIndex);

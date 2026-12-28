@@ -29,7 +29,6 @@
 #include <QString>
 
 class QNetworkReply;
-class QTimer;
 
 class ArtistCoverDownloader : public QObject
 {
@@ -75,8 +74,10 @@ private:
     void searchArtist();
     void handleSearchReply();
     void fetchArtistProfile(const QString& resourceUrl);
+    void fetchArtistProfileNow(const QString& resourceUrl);
     void handleProfileReply();
     void downloadImage(const QString& imageUrl);
+    void downloadImageNow(const QString& imageUrl);
     void handleImageReply();
     void saveCover(const QByteArray& data);
     void finishCurrent(bool success);
@@ -87,8 +88,10 @@ private:
     // Deezer API (no auth needed, returns image URL directly in search response)
     static constexpr const char* DeezerSearchUrl = "https://api.deezer.com/search/artist/";
 
-    // AudioDB free public tier (documented key "2", single request, no auth)
-    static constexpr const char* AudioDbSearchUrl = "https://theaudiodb.com/api/v1/json/2/search.php";
+    // AudioDB free public tier (current documented shared key "123",
+    // single request, no auth; keep this as a secondary source because the
+    // shared key is rate-limited)
+    static constexpr const char* AudioDbSearchUrl = "https://www.theaudiodb.com/api/v1/json/123/search.php";
 
     // Discogs API credentials (same as fooyin's DiscogsArtwork source)
     static constexpr const char* SearchUrl = "https://api.discogs.com/database/search";
@@ -112,7 +115,6 @@ private:
     QString m_currentArtist;
     Fooyin::Track m_currentTrack;
     QNetworkReply* m_reply{nullptr};
-    QTimer* m_throttleTimer{nullptr};
     bool m_cancelled{false};
     // Rep-track dirs shared by several artists in the last downloadMissing() call —
     // covers must not be written into such dirs' parents (ambiguous location).

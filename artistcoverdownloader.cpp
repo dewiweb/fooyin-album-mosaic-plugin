@@ -17,6 +17,7 @@
  */
 
 #include "artistcoverdownloader.h"
+#include "mosaiclogging.h"
 
 #include "artistcoverpaths.h"
 
@@ -26,9 +27,11 @@
 #include <utils/settings/settingsmanager.h>
 
 #include <QByteArray>
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -51,10 +54,7 @@ ArtistCoverDownloader::ArtistCoverDownloader(Fooyin::CorePluginContext* coreCont
     , m_guiContext{guiContext}
     , m_apiKey{QString::fromLatin1(QByteArray::fromBase64(AccessKeyB64))}
     , m_secret{QString::fromLatin1(QByteArray::fromBase64(SecretB64))}
-    , m_throttleTimer{new QTimer(this)}
 {
-    m_throttleTimer->setSingleShot(true);
-    m_throttleTimer->setInterval(1100); // Discogs: 1 req/sec, add 100ms buffer
 }
 
 ArtistCoverDownloader::~ArtistCoverDownloader()
@@ -66,7 +66,7 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
 {
     // Guard against multiple instances starting a download simultaneously
     if(m_running) {
-        qDebug() << "[ArtistCoverDownloader] Download already in progress, skipping";
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Download already in progress, skipping";
         return;
     }
     // Filter out artists that already have a cover in the plugin cache or
@@ -96,6 +96,11 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
 
     for(const auto& [artist, track] : artists) {
         const QString key = ArtistCoverPaths::normalizedArtistKey(artist);
+        // "Various Artists" is a grouping pseudo-artist for compilations, not
+        // an imageable artist identity; don't burn API requests on it.
+        if(key == QStringLiteral("variousartists")) {
+            continue;
+        }
         if(seenKeys.contains(key)) {
             continue;
         }
@@ -111,13 +116,18 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
 
         if(track.isValid()) {
             const QString trackDir = QFileInfo(track.filepath()).absolutePath();
-            const QString artistDir = QDir(trackDir).absoluteFilePath("..");
-            // Track dir files only count when the dir is single-artist;
-            // the artist parent dir is always unambiguous.
-            QStringList checks = {
-                QDir(artistDir).absoluteFilePath("artist.jpg"),
-                QDir(artistDir).absoluteFilePath("artist.png"),
-            };
+            const QString parentDir = ArtistCoverPaths::parentPathFor(trackDir);
+            const QDir parentQDir{parentDir};
+            // A parent artist.jpg is unambiguous only when the parent itself is
+            // named after the artist (the usual Artist/Album layout). A generic
+            // parent such as /Music/Compilations must not make us skip the
+            // download or receive an artist-specific file.
+            QStringList checks;
+            if(ArtistCoverPaths::normalizedArtistKey(artist) == normArtistDirName(parentQDir.dirName())) {
+                checks << parentQDir.absoluteFilePath("artist.jpg")
+                       << parentQDir.absoluteFilePath("artist.png");
+            }
+            // Track dir files only count when the dir is single-artist.
             if(!m_sharedRepDirs.contains(trackDir)) {
                 checks << QDir(trackDir).absoluteFilePath("artist.jpg")
                        << QDir(trackDir).absoluteFilePath("artist.png");
@@ -144,7 +154,7 @@ void ArtistCoverDownloader::downloadMissing(const QList<QPair<QString, Fooyin::T
     m_doneCount = 0;
     m_cancelled = false;
     m_running = true;
-    qDebug() << "[ArtistCoverDownloader] Starting download for" << m_totalCount << "artists"
+    qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Starting download for" << m_totalCount << "artists"
              << "(" << artists.size() - m_totalCount << "already have covers)";
     processNext();
 }
@@ -180,6 +190,9 @@ void ArtistCoverDownloader::enqueueArtist(const QString& artistName, const Fooyi
         return;
     }
     const QString key = ArtistCoverPaths::normalizedArtistKey(artistName);
+    if(key == QStringLiteral("variousartists")) {
+        return;
+    }
     if(m_queuedArtists.contains(key) || ArtistCoverPaths::normalizedArtistKey(m_currentArtist) == key) {
         return;
     }
@@ -214,7 +227,7 @@ void ArtistCoverDownloader::processNext()
 
     if(m_queue.isEmpty()) {
         m_running = false;
-        qDebug() << "[ArtistCoverDownloader] Finished." << m_doneCount << "/" << m_totalCount << "covers downloaded";
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Finished." << m_doneCount << "/" << m_totalCount << "covers downloaded";
         emit finished();
         return;
     }
@@ -256,7 +269,8 @@ void ArtistCoverDownloader::searchDeezer()
 void ArtistCoverDownloader::handleDeezerReply()
 {
     if(!m_reply || m_cancelled) {
-        finishCurrent(false);
+        // cancel() already cleared the queue and nulled the reply. Do not turn
+        // the aborted reply into another progress tick or restart the queue.
         return;
     }
 
@@ -335,7 +349,8 @@ void ArtistCoverDownloader::searchAudioDb()
 void ArtistCoverDownloader::handleAudioDbReply()
 {
     if(!m_reply || m_cancelled) {
-        finishCurrent(false);
+        // cancel() already cleared the queue and nulled the reply. Do not turn
+        // the aborted reply into another progress tick or restart the queue.
         return;
     }
 
@@ -413,7 +428,8 @@ void ArtistCoverDownloader::searchArtist()
 void ArtistCoverDownloader::handleSearchReply()
 {
     if(!m_reply || m_cancelled) {
-        finishCurrent(false);
+        // cancel() already cleared the queue and nulled the reply. Do not turn
+        // the aborted reply into another progress tick or restart the queue.
         return;
     }
 
@@ -434,7 +450,7 @@ void ArtistCoverDownloader::handleSearchReply()
     const QJsonArray results = obj.value("results"_L1).toArray();
 
     if(results.isEmpty()) {
-        qDebug() << "[ArtistCoverDownloader] No results for" << m_currentArtist;
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] No results for" << m_currentArtist;
         ArtistCoverPaths::markFailed(m_currentArtist); // all sources exhausted — never retry
         finishCurrent(false);
         return;
@@ -454,6 +470,15 @@ void ArtistCoverDownloader::handleSearchReply()
 }
 
 void ArtistCoverDownloader::fetchArtistProfile(const QString& resourceUrl)
+{
+    // The search request already consumed one Discogs request. Keep every API
+    // step below the documented 1 req/sec budget, not only the first one.
+    QTimer::singleShot(1100, this, [this, resourceUrl]() {
+        fetchArtistProfileNow(resourceUrl);
+    });
+}
+
+void ArtistCoverDownloader::fetchArtistProfileNow(const QString& resourceUrl)
 {
     if(m_cancelled || !m_coreContext || !m_coreContext->networkAccess) {
         finishCurrent(false);
@@ -477,7 +502,8 @@ void ArtistCoverDownloader::fetchArtistProfile(const QString& resourceUrl)
 void ArtistCoverDownloader::handleProfileReply()
 {
     if(!m_reply || m_cancelled) {
-        finishCurrent(false);
+        // cancel() already cleared the queue and nulled the reply. Do not turn
+        // the aborted reply into another progress tick or restart the queue.
         return;
     }
 
@@ -498,7 +524,7 @@ void ArtistCoverDownloader::handleProfileReply()
     const QJsonArray images = obj.value("images"_L1).toArray();
 
     if(images.isEmpty()) {
-        qDebug() << "[ArtistCoverDownloader] No images for" << m_currentArtist;
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] No images for" << m_currentArtist;
         ArtistCoverPaths::markFailed(m_currentArtist);
         finishCurrent(false);
         return;
@@ -524,12 +550,23 @@ void ArtistCoverDownloader::handleProfileReply()
         return;
     }
 
-    qDebug() << "[ArtistCoverDownloader] No suitable image for" << m_currentArtist;
+    qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] No suitable image for" << m_currentArtist;
     ArtistCoverPaths::markFailed(m_currentArtist);
     finishCurrent(false);
 }
 
 void ArtistCoverDownloader::downloadImage(const QString& imageUrl)
+{
+    if(m_source == Source::Discogs) {
+        QTimer::singleShot(1100, this, [this, imageUrl]() {
+            downloadImageNow(imageUrl);
+        });
+        return;
+    }
+    downloadImageNow(imageUrl);
+}
+
+void ArtistCoverDownloader::downloadImageNow(const QString& imageUrl)
 {
     if(m_cancelled || !m_coreContext || !m_coreContext->networkAccess) {
         finishCurrent(false);
@@ -547,7 +584,8 @@ void ArtistCoverDownloader::downloadImage(const QString& imageUrl)
 void ArtistCoverDownloader::handleImageReply()
 {
     if(!m_reply || m_cancelled) {
-        finishCurrent(false);
+        // cancel() already cleared the queue and nulled the reply. Do not turn
+        // the aborted reply into another progress tick or restart the queue.
         return;
     }
 
@@ -574,32 +612,57 @@ void ArtistCoverDownloader::handleImageReply()
 void ArtistCoverDownloader::saveCover(const QByteArray& data)
 {
     if(!m_currentTrack.isValid() || m_currentTrack.filepath().isEmpty()) {
-        qDebug() << "[ArtistCoverDownloader] No track path for" << m_currentArtist << ", skipping save";
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] No track path for" << m_currentArtist << ", skipping save";
         finishCurrent(false);
         return;
+    }
+
+    // Validate before caching: a 200 response can still be an HTML error page
+    // or another non-image payload. Without this, the positive cache would pin
+    // a corrupt file and prevent future retries.
+    QImage image;
+    if(!image.loadFromData(data)) {
+        qWarning() << "[ArtistCoverDownloader] Downloaded payload is not a valid image for" << m_currentArtist;
+        finishCurrent(false);
+        return;
+    }
+
+    // Keep JPEG bytes bit-for-bit. Transcode other valid formats to JPEG so the
+    // stable .jpg cache filename does not lie to other players.
+    QByteArray imageData{data};
+    const bool isJpeg = data.size() >= 2
+        && static_cast<unsigned char>(data.at(0)) == 0xFF
+        && static_cast<unsigned char>(data.at(1)) == 0xD8;
+    if(!isJpeg) {
+        QByteArray encoded;
+        QBuffer buffer{&encoded};
+        buffer.open(QIODevice::WriteOnly);
+        if(!image.save(&buffer, "JPG", 90)) {
+            qWarning() << "[ArtistCoverDownloader] Failed to convert downloaded image for" << m_currentArtist;
+            finishCurrent(false);
+            return;
+        }
+        imageData = encoded;
     }
 
     // Save to the plugin cache, plus one directory copy for interoperability —
     // but only into a directory that unambiguously belongs to this artist:
     //   - track dir itself when it is named after the artist (flat layout)
     //   - its parent when that is named after the artist (Artist/Album layout)
-    //   - parent as best effort only when the rep dir is NOT shared between
-    //     artists (otherwise e.g. /Music/Compilations/artist.jpg would leak the
-    //     same image to every artist with tracks under it)
+    // A parent with any other name may contain many artists (for example
+    // /Music/Compilations), so writing artist.jpg there would leak the image to
+    // unrelated artists. In that case the md5 plugin cache is sufficient.
     const QString trackDir = QFileInfo(m_currentTrack.filepath()).absolutePath();
     const QDir trackQDir{trackDir};
     QDir parentQDir = trackQDir;
     parentQDir.cdUp();
-    const QString normArtist = normArtistDirName(m_currentArtist);
+    const QString artistKey = ArtistCoverPaths::normalizedArtistKey(m_currentArtist);
 
     QString artistDirPath;
-    if(!normArtist.isEmpty() && normArtistDirName(trackQDir.dirName()) == normArtist) {
+    if(!artistKey.isEmpty() && normArtistDirName(trackQDir.dirName()) == artistKey) {
         artistDirPath = trackDir;
     }
-    else if(!normArtist.isEmpty() && normArtistDirName(parentQDir.dirName()) == normArtist) {
-        artistDirPath = parentQDir.absolutePath();
-    }
-    else if(!m_sharedRepDirs.contains(trackDir)) {
+    else if(!artistKey.isEmpty() && normArtistDirName(parentQDir.dirName()) == artistKey) {
         artistDirPath = parentQDir.absolutePath();
     }
 
@@ -612,9 +675,9 @@ void ArtistCoverDownloader::saveCover(const QByteArray& data)
 
     // Save to plugin cache
     QFile cacheFile{cachePath};
-    if(cacheFile.open(QIODevice::WriteOnly) && cacheFile.write(data) == data.size()) {
+    if(cacheFile.open(QIODevice::WriteOnly) && cacheFile.write(imageData) == imageData.size()) {
         cacheFile.close();
-        qDebug() << "[ArtistCoverDownloader] Cached cover for" << m_currentArtist << "to" << cachePath;
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Cached cover for" << m_currentArtist << "to" << cachePath;
         saved = true;
     }
 
@@ -622,9 +685,9 @@ void ArtistCoverDownloader::saveCover(const QByteArray& data)
     if(!artistDirPath.isEmpty() && artistDirPath != cacheDir) {
         const QString artistPath = QDir(artistDirPath).absoluteFilePath("artist.jpg");
         QFile artistFile{artistPath};
-        if(artistFile.open(QIODevice::WriteOnly) && artistFile.write(data) == data.size()) {
+        if(artistFile.open(QIODevice::WriteOnly) && artistFile.write(imageData) == imageData.size()) {
             artistFile.close();
-            qDebug() << "[ArtistCoverDownloader] Saved cover for" << m_currentArtist << "to" << artistPath << "(artist dir)";
+            qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Saved cover for" << m_currentArtist << "to" << artistPath << "(artist dir)";
             saved = true;
         }
     }
@@ -653,7 +716,7 @@ void ArtistCoverDownloader::finishCurrent(bool success)
     emit progress(m_doneCount, m_totalCount);
 
     if(!success) {
-        qDebug() << "[ArtistCoverDownloader] Failed to download cover for" << m_currentArtist;
+        qCDebug(lcAlbumMosaic) << "[ArtistCoverDownloader] Failed to download cover for" << m_currentArtist;
     }
 
     processNext();

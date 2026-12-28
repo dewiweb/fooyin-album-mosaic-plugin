@@ -57,6 +57,17 @@ inline QString normArtistDirName(const QString& name)
     return out;
 }
 
+
+// Normalized parent directory path. Do not use QDir(path).absoluteFilePath("..")
+// for this: it keeps a literal ".." component and dirName() then returns ".."
+// instead of the real parent directory name.
+inline QString parentPathFor(const QString& path)
+{
+    QDir dir{path};
+    dir.cdUp();
+    return dir.absolutePath();
+}
+
 // Stable artist identity — Lollypop pattern: names are normalized BEFORE
 // hashing so "The Beatles", "Beatles, The" and "BEATLES" resolve to the same
 // tile, cache entry and download. Guest-artist suffixes collapse into the
@@ -105,7 +116,9 @@ inline void markFailed(const QString& artist)
 {
     QDir().mkpath(cacheDir());
     QFile f{failedPathFor(artist)};
-    f.open(QIODevice::WriteOnly); // empty marker file
+    if(!f.open(QIODevice::WriteOnly)) {
+        return;
+    }
 }
 
 } // namespace ArtistCoverPaths
