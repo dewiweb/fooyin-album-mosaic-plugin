@@ -25,8 +25,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/fooyin/fooyin.git
-        tag: v0.12.6
-        commit: 6ba72ae1b00007251d4c09210e4c6ad4e7b867b8
+        tag: v0.16.2
+        commit: c7596b2ac1f511df8411b7d7026e2582b455732d
 
   - name: album-mosaic
     buildsystem: cmake-ninja

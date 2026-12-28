@@ -28,12 +28,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/fooyin-dev
-          key: fooyin-0.12.6-ubuntu2404-${{ runner.os }}
+          key: fooyin-0.16.2-ubuntu2404-${{ runner.os }}
 
       - name: Clone and build Fooyin
         if: steps.cache-fooyin.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch v0.12.6 https://github.com/fooyin/fooyin.git /tmp/fooyin
+          git clone --depth 1 --branch v0.16.2 https://github.com/fooyin/fooyin.git /tmp/fooyin
           cd /tmp/fooyin
           git submodule update --init --recursive
           cmake -B build -G Ninja \
@@ -54,6 +54,13 @@ jobs:
       - name: Patch RUNPATH
         run: |
           patchelf --set-rpath '$ORIGIN/../lib/fooyin' build/fyplugin_albummosaicplugin.so || true
+
+      - name: Verify plugin ABI
+        run: |
+          if ! strings build/fyplugin_albummosaicplugin.so | grep -F "org.fooyin.fooyin.plugin/2"; then
+            echo "Plugin was not built with the fooyin 0.16.x IID" >&2
+            exit 1
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -113,7 +120,7 @@ jobs:
       - name: Clone Fooyin
         shell: pwsh
         run: |
-          git clone --depth 1 --branch v0.12.6 https://github.com/fooyin/fooyin.git C:\fooyin-src
+          git clone --depth 1 --branch v0.16.2 https://github.com/fooyin/fooyin.git C:\fooyin-src
           cd C:\fooyin-src
           git submodule update --init --recursive
 
@@ -178,7 +185,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\fooyin-dev
-          key: fooyin-0.12.6-windows-msvc-v2-${{ hashFiles('vcpkg-lock.json') }}
+          key: fooyin-0.16.2-windows-msvc-v2-${{ hashFiles('vcpkg-lock.json') }}
 
       - name: Build Fooyin
         if: steps.cache-fooyin.outputs.cache-hit != 'true'
@@ -236,15 +243,15 @@ jobs:
           mkdir -p release-assets
           # Copy Linux .so
           if [ -f artifacts/plugin-linux/fyplugin_albummosaicplugin.so ]; then
-            cp artifacts/plugin-linux/fyplugin_albummosaicplugin.so release-assets/fyplugin_albummosaicplugin-linux-x86_64.so
+            cp artifacts/plugin-linux/fyplugin_albummosaicplugin.so release-assets/fyplugin_albummosaicplugin-linux-x86_64-fooyin0.16.so
           fi
           # Copy Windows .dll
           if [ -f artifacts/plugin-windows/fyplugin_albummosaicplugin.dll ]; then
-            cp artifacts/plugin-windows/fyplugin_albummosaicplugin.dll release-assets/fyplugin_albummosaicplugin-windows-x86_64.dll
+            cp artifacts/plugin-windows/fyplugin_albummosaicplugin.dll release-assets/fyplugin_albummosaicplugin-windows-x86_64-fooyin0.16.dll
           fi
           # Copy Flatpak .so
           if [ -f artifacts/plugin-flatpak/fyplugin_albummosaicplugin.so ]; then
-            cp artifacts/plugin-flatpak/fyplugin_albummosaicplugin.so release-assets/fyplugin_albummosaicplugin-flatpak-x86_64.so
+            cp artifacts/plugin-flatpak/fyplugin_albummosaicplugin.so release-assets/fyplugin_albummosaicplugin-flatpak-x86_64-fooyin0.16.so
           fi
           ls -la release-assets/ || echo "No artifacts found"
 

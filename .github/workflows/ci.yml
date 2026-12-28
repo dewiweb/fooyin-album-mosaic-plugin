@@ -9,6 +9,14 @@ on:
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fooyin_tag: v0.12.6
+            expected_iid: org.fooyin.fooyin.plugin/1.0
+          - fooyin_tag: v0.16.2
+            expected_iid: org.fooyin.fooyin.plugin/2
     steps:
       - uses: actions/checkout@v4
 
@@ -27,12 +35,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/fooyin-dev
-          key: fooyin-0.12.6-ubuntu2404-${{ runner.os }}
+          key: fooyin-${{ matrix.fooyin_tag }}-ubuntu2404-${{ runner.os }}
 
       - name: Clone and build Fooyin
         if: steps.cache-fooyin.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch v0.12.6 https://github.com/fooyin/fooyin.git /tmp/fooyin
+          git clone --depth 1 --branch ${{ matrix.fooyin_tag }} https://github.com/fooyin/fooyin.git /tmp/fooyin
           cd /tmp/fooyin
           git submodule update --init --recursive
           cmake -B build -G Ninja \
@@ -53,4 +61,9 @@ jobs:
       - name: Verify plugin
         run: |
           file build/fyplugin_albummosaicplugin.so
-          test -f build/fyplugin_albummosaicplugin.so && echo "Plugin built successfully"
+          test -f build/fyplugin_albummosaicplugin.so
+          if ! strings build/fyplugin_albummosaicplugin.so | grep -F "${{ matrix.expected_iid }}"; then
+            echo "Expected plugin IID ${{ matrix.expected_iid }} was not embedded" >&2
+            exit 1
+          fi
+          echo "Plugin built successfully with IID ${{ matrix.expected_iid }}"
