@@ -38,7 +38,11 @@ class AlbumMosaicPlugin : public QObject,
 {
 public:
     Q_OBJECT
+#ifdef FOOYIN_PLUGIN_IID
+    Q_PLUGIN_METADATA(IID FOOYIN_PLUGIN_IID FILE "metadata.json")
+#else
     Q_PLUGIN_METADATA(IID "org.fooyin.fooyin.plugin/1.0" FILE "metadata.json")
+#endif
     Q_INTERFACES(Fooyin::Plugin Fooyin::CorePlugin Fooyin::GuiPlugin)
 
     void initialise(const Fooyin::CorePluginContext& context) override;

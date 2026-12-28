@@ -22,10 +22,14 @@
 #include "albummosaicwidget.h"
 #include "artistmosaicwidget.h"
 #include "artistcoverdownloader.h"
+#include "mosaiclogging.h"
 
 #include <gui/widgetprovider.h>
 #include <gui/coverprovider.h>
 #include <utils/settings/settingsmanager.h>
+
+// Debug output is opt-in: QT_LOGGING_RULES="fy.albummosaic.debug=true".
+Q_LOGGING_CATEGORY(lcAlbumMosaic, "fy.albummosaic", QtInfoMsg)
 
 void AlbumMosaicPlugin::initialise(const Fooyin::CorePluginContext& context)
 {

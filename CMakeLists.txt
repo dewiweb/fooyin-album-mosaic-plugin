@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.14)
 
 project(
     albummosaicplugin
-    VERSION 1.0.0
+    VERSION 2.2.1
     DESCRIPTION "Album Mosaic Plugin for Fooyin - iTunes style album art display"
     HOMEPAGE_URL "https://github.com/dewiweb/fooyin-album-mosaic-plugin"
     LANGUAGES CXX
@@ -31,4 +31,5 @@ create_fooyin_plugin(
             artistcoverdownloader.cpp
             artistcoverdownloader.h
             artistcoverpaths.h
+            mosaiclogging.h
 )
