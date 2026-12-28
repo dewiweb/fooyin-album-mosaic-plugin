@@ -21,6 +21,7 @@
 // readability. Same class, methods only (partial-class file).
 
 #include "mosaicwidgetbase.h"
+#include "mosaiclogging.h"
 
 #include <QRandomGenerator>
 #include <QTimer>
@@ -131,7 +132,7 @@ void MosaicWidgetBase::skipAnimationBatch(const char* reason)
     // in the cache (previously, a cold cache meant silent skips forever).
     m_consecutiveSkips++;
     if(m_consecutiveSkips <= 3 || m_consecutiveSkips % 10 == 0) {
-        qDebug() << "[Mosaic] animation batch skipped (x" << m_consecutiveSkips << "):" << reason
+        qCDebug(lcAlbumMosaic) << "[Mosaic] animation batch skipped (x" << m_consecutiveSkips << "):" << reason
                  << "| cache:" << m_scaledCache.size()
                  << "visible:" << m_currentGridIndices.size()
                  << "pending:" << m_pendingPreload.size()
@@ -385,7 +386,7 @@ void MosaicWidgetBase::triggerAnimation()
                                     && m_albumOrder[anim.orderIndex] == anim.oldAlbumIndex
                                     && m_albumOrder[anim.swapWithOrderIndex] == anim.newAlbumIndex;
             if(!dataIntact) {
-                qDebug() << "[Mosaic] anim cancelled: m_albumOrder changed mid-flight"
+                qCDebug(lcAlbumMosaic) << "[Mosaic] anim cancelled: m_albumOrder changed mid-flight"
                          << "cell:" << anim.cellIndex << "order:" << anim.orderIndex;
                 m_activeAnims.removeAt(i);
                 continue;

@@ -21,6 +21,7 @@
 // readability. Same class, methods only (partial-class file).
 
 #include "mosaicwidgetbase.h"
+#include "mosaiclogging.h"
 
 #include <QPainter>
 #include <QTimer>
@@ -297,6 +298,11 @@ void MosaicWidgetBase::paintEvent(QPaintEvent* event)
                                 }
                                 break;
                             }
+
+                            case AnimType::Random:
+                                // Random is resolved to a concrete type when the
+                                // animation starts; it never reaches paint.
+                                break;
                         }
 
                         if(isHovered) {
@@ -479,20 +485,20 @@ QPixmap MosaicWidgetBase::getCoverForPaint(int itemIndex, const QSize& cellSize,
                 m_coverStale.insert(itemIndex);
                 return m_scaledCache[itemIndex];
             }
-            qDebug() << "[MosaicDBG]" << name() << "item" << itemIndex
+            qCDebug(lcAlbumMosaic) << "[MosaicDBG]" << name() << "item" << itemIndex
                      << "cover gone after 50 stale retries -> placeholder";
             m_coverStaleRetries.remove(itemIndex);
             m_scaledCache.remove(itemIndex);
         }
         m_coverMissing.insert(itemIndex);
         if(wasStale) {
-            qDebug() << "[MosaicDBG]" << name() << "item" << itemIndex
+            qCDebug(lcAlbumMosaic) << "[MosaicDBG]" << name() << "item" << itemIndex
                      << "stale refetch -> no cover -> missing";
         }
         return {}; // coverAdded will fire when the real cover is available
     }
     if(m_coverStale.remove(itemIndex)) {
-        qDebug() << "[MosaicDBG]" << name() << "item" << itemIndex
+        qCDebug(lcAlbumMosaic) << "[MosaicDBG]" << name() << "item" << itemIndex
                  << "stale refetch -> cover OK (key" << cover.cacheKey() << ")";
     }
     m_coverStaleRetries.remove(itemIndex);

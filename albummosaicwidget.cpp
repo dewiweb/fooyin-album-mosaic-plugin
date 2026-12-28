@@ -18,6 +18,7 @@
  */
 
 #include "albummosaicwidget.h"
+#include "mosaiclogging.h"
 
 #include <QPainter>
 #include <QTimer>
@@ -78,14 +79,17 @@ void AlbumMosaicWidget::loadItems()
     Fooyin::TrackList tracks = m_coreContext->library->tracks();
 
     if(tracks.empty()) {
-        QTimer::singleShot(2000, this, [this]() { loadItems(); });
+        // tracksLoaded is emitted even for an empty library, so no polling is
+        // needed here. Clear any previously displayed items when the library
+        // genuinely becomes empty.
+        clearItems();
         return;
     }
 
     // Track whether the album set actually changed — avoids regenerating
-    // the grid order on redundant calls (startup, tracksLoaded, loadSettings)
-    const int oldAlbumCount = m_albums.size();
-
+    // the grid order on redundant calls (startup, tracksLoaded, loadSettings).
+    // Compare keys, not just the count: replacing one album with another must
+    // still rebuild deterministic sort orders.
     m_albums.clear();
     m_albumTracksCache.clear();
     m_albumKeyToIndex.clear();
@@ -95,7 +99,7 @@ void AlbumMosaicWidget::loadItems()
 
     for(const Fooyin::Track& track : tracks) {
         const QString album = track.album();
-        const QString albumArtist = track.albumArtist();
+        const QString albumArtist = track.effectiveAlbumArtist(true);
 
         if(album.isEmpty() || albumArtist.isEmpty()) {
             continue;
@@ -119,7 +123,7 @@ void AlbumMosaicWidget::loadItems()
 
         // Skip if artist filter is set and track doesn't match
         if(!m_artistFilter.isEmpty()) {
-            if(!track.albumArtist().contains(m_artistFilter, Qt::CaseInsensitive)
+            if(!albumArtist.contains(m_artistFilter, Qt::CaseInsensitive)
                && !track.artist().contains(m_artistFilter, Qt::CaseInsensitive)) {
                 continue;
             }
@@ -152,11 +156,22 @@ void AlbumMosaicWidget::loadItems()
     // Only reshuffle and regenerate the grid order if the album set changed.
     // This prevents the grid from flickering/replacing at startup when
     // loadItems() is called multiple times (constructor + tracksLoaded).
-    const bool albumSetChanged = (m_albums.size() != oldAlbumCount);
+    // Compare item content, not just count or identity: replacing one album
+    // with another, changing its year, or changing the representative file must
+    // still rebuild deterministic sort orders and cover associations.
+    QSet<QString> itemState;
+    for(const AlbumInfo& info : m_albums) {
+        itemState.insert(QStringList{
+            itemKey(info), info.album, info.albumArtist, info.filePath,
+            QString::number(info.track.year()),
+        }.join(QChar(31)));
+    }
+    const bool albumSetChanged = itemState != m_itemState;
+    m_itemState = itemState;
 
     if(albumSetChanged) {
         std::shuffle(m_albums.begin(), m_albums.end(), *QRandomGenerator::global());
-        qDebug() << "[AlbumMosaic] Loaded" << m_albums.size() << "albums from Fooyin library";
+        qCDebug(lcAlbumMosaic) << "[AlbumMosaic] Loaded" << m_albums.size() << "albums from Fooyin library";
         randomizeGrid();
     } else {
         updateMosaic();
@@ -184,9 +199,7 @@ Fooyin::TrackList AlbumMosaicWidget::tracksForItem(const AlbumInfo& info) const
     const QString key = itemKey(info);
     if(m_albumTracksCache.contains(key)) {
         Fooyin::TrackList tracks = m_albumTracksCache[key];
-        std::sort(tracks.begin(), tracks.end(), [](const Fooyin::Track& a, const Fooyin::Track& b) {
-            return a.trackNumber() < b.trackNumber();
-        });
+        std::sort(tracks.begin(), tracks.end(), &MosaicWidgetBase::compareTracksForPlayback);
         return tracks;
     }
     return {};

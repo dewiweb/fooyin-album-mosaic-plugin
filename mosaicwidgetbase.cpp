@@ -18,6 +18,7 @@
  */
 
 #include "mosaicwidgetbase.h"
+#include "mosaiclogging.h"
 #include "mosaicsettingsdialog.h"
 
 #include <QPainter>
@@ -25,6 +26,7 @@
 #include <QWheelEvent>
 #include <QRandomGenerator>
 #include <QTimer>
+#include <QCollator>
 #include <QSet>
 #include <set>
 #include <QDebug>
@@ -286,24 +288,34 @@ MosaicWidgetBase::MosaicWidgetBase(Fooyin::GuiPluginContext* guiContext, Fooyin:
         "QComboBox QAbstractItemView { background-color: #222; color: white; selection-background-color: #444; }"));
     connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MosaicWidgetBase::onSortChanged);
 
+    // Library scans can emit several batches in quick succession. Coalesce
+    // them into one reload instead of rebuilding the whole grid per batch.
+    m_libraryReloadTimer = new QTimer(this);
+    m_libraryReloadTimer->setSingleShot(true);
+    m_libraryReloadTimer->setInterval(400);
+    connect(m_libraryReloadTimer, &QTimer::timeout, this, [this]() { loadItems(); });
+
     // Bug 8: Connect to MusicLibrary signals for dynamic updates
     if(m_coreContext && m_coreContext->library) {
-        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksLoaded, this, [this](const Fooyin::TrackList&) {
-            loadItems();
-        });
-        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksAdded, this, [this](const Fooyin::TrackList&) {
-            loadItems();
-        });
-        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksDeleted, this, [this](const Fooyin::TrackList&) {
-            loadItems();
-        });
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksLoaded, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksAdded, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksDeleted, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksMetadataChanged, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksUpdated, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
+        connect(m_coreContext->library, &Fooyin::MusicLibrary::tracksSorted, this,
+                &MosaicWidgetBase::scheduleLibraryReload);
     }
 
     // Feature: Highlight currently playing item
     if(m_coreContext && m_coreContext->playerController) {
         connect(m_coreContext->playerController, &Fooyin::PlayerController::currentTrackChanged, this, [this](const Fooyin::Track& track) {
             m_currentPlayingAlbum = track.album();
-            m_currentPlayingArtist = track.albumArtist();
+            m_currentPlayingArtist = track.effectiveAlbumArtist(true);
             // Pre-resolve the index once — avoids per-cell compares per repaint.
             m_playingAlbumIndex = m_albumKeyToIndex.value(itemKeyForTrack(track), -1);
             update();
@@ -319,8 +331,8 @@ MosaicWidgetBase::MosaicWidgetBase(Fooyin::GuiPluginContext* guiContext, Fooyin:
             if(itemIndex < 0) {
                 return;
             }
-            qDebug() << "[MosaicDBG]" << name() << "coverAdded:"
-                     << track.albumArtist() << "|" << track.album()
+            qCDebug(lcAlbumMosaic) << "[MosaicDBG]" << name() << "coverAdded:"
+                     << track.effectiveAlbumArtist(true) << "|" << track.album()
                      << "-> item" << itemIndex
                      << "cached:" << m_scaledCache.contains(itemIndex)
                      << "missing:" << m_coverMissing.contains(itemIndex)
@@ -361,6 +373,57 @@ MosaicWidgetBase::~MosaicWidgetBase()
     delete m_animTimer;
 }
 
+void MosaicWidgetBase::clearItems()
+{
+    invalidateScaledCache();
+    m_albums.clear();
+    m_albumTracksCache.clear();
+    m_albumKeyToIndex.clear();
+    m_itemState.clear();
+    m_pendingPreload.clear();
+    m_activeAnims.clear();
+    m_recentSwappedAlbums.clear();
+    m_recentSwappedQueue.clear();
+    m_coverFadeProgress.clear();
+    m_albumOrder.clear();
+    m_coverPositions.clear();
+    m_currentGridIndices.clear();
+    m_letterIndex.clear();
+    m_playingAlbumIndex = -1;
+    update();
+}
+
+void MosaicWidgetBase::scheduleLibraryReload()
+{
+    if(m_libraryReloadTimer) {
+        m_libraryReloadTimer->start();
+    }
+}
+
+bool MosaicWidgetBase::compareTracksForPlayback(const Fooyin::Track& a, const Fooyin::Track& b)
+{
+    static const QCollator collator = [] {
+        QCollator c;
+        c.setNumericMode(true);
+        c.setCaseSensitivity(Qt::CaseInsensitive);
+        return c;
+    }();
+
+    // Track and disc numbers are strings in fooyin ("2", "10", "3/12", "A1").
+    // Numeric collation keeps 2 before 10 while remaining safe for vinyl-style
+    // alphanumeric sides.
+    if(const int cmp = collator.compare(a.album(), b.album()); cmp != 0) {
+        return cmp < 0;
+    }
+    if(const int cmp = collator.compare(a.discNumber(), b.discNumber()); cmp != 0) {
+        return cmp < 0;
+    }
+    if(const int cmp = collator.compare(a.trackNumber(), b.trackNumber()); cmp != 0) {
+        return cmp < 0;
+    }
+    return collator.compare(a.filepath(), b.filepath()) < 0;
+}
+
 void MosaicWidgetBase::requestRepaint()
 {
     if(m_repaintTimer && !m_repaintTimer->isActive()) {
@@ -390,7 +453,7 @@ QString MosaicWidgetBase::itemKey(const AlbumInfo& info) const
 
 QString MosaicWidgetBase::itemKeyForTrack(const Fooyin::Track& track) const
 {
-    return itemKeyForParts(track.album(), track.albumArtist());
+    return itemKeyForParts(track.album(), track.effectiveAlbumArtist(true));
 }
 
 void MosaicWidgetBase::rebuildItemIndex()
@@ -517,7 +580,7 @@ void MosaicWidgetBase::wheelEvent(QWheelEvent* event)
 
     // Ctrl+wheel: zoom (change column count)
     if(event->modifiers() & Qt::ControlModifier) {
-        if(delta > 0 && m_columnCount > 2) {
+        if(delta > 0 && m_columnCount > 1) {
             m_columnCount--;
         }
         else if(delta < 0 && m_columnCount < 30) {
@@ -699,9 +762,10 @@ void MosaicWidgetBase::contextMenuEvent(QContextMenuEvent* event)
                 }
             });
 
-            // "Play and Replace Queue" — clears the queue, then plays the item
-            QAction* playReplaceQueueAction = menu.addAction(tr("Play and Replace Queue"));
-            connect(playReplaceQueueAction, &QAction::triggered, this, [this, itemTracks]() {
+            // "Replace Queue" — clears the queue, then queues the item without
+            // forcing playback (same semantics as Fooyin's Send to Queue action)
+            QAction* replaceQueueAction = menu.addAction(tr("Replace Queue"));
+            connect(replaceQueueAction, &QAction::triggered, this, [this, itemTracks]() {
                 if(m_coreContext && m_coreContext->playerController) {
                     m_coreContext->playerController->clearQueue();
                     m_coreContext->playerController->queueTracksNext(itemTracks);
@@ -899,7 +963,7 @@ void MosaicWidgetBase::loadSettings()
     if(m_coreContext && m_coreContext->settingsManager) {
         auto* settings = m_coreContext->settingsManager;
         m_enableAnim = settings->value(settingsKey(QStringLiteral("EnableAnim"))).toBool();
-        m_columnCount = settings->value(settingsKey(QStringLiteral("ColumnCount"))).toInt();
+        m_columnCount = std::clamp(settings->value(settingsKey(QStringLiteral("ColumnCount"))).toInt(), 1, 30);
         m_genreFilter = settings->value(settingsKey(QStringLiteral("GenreFilter"))).toString();
         m_artistFilter = settings->value(settingsKey(QStringLiteral("ArtistFilter"))).toString();
         m_animType = animTypeFromKey(settings->value(settingsKey(QStringLiteral("AnimType"))).toString());
@@ -1000,11 +1064,15 @@ void MosaicWidgetBase::loadLayoutData(const QJsonObject& layout)
 {
     // Restore per-instance config — overrides the global defaults loaded in the
     // constructor so two instances can run different settings.
+    const QString oldGenreFilter = m_genreFilter;
+    const QString oldArtistFilter = m_artistFilter;
+    const SortMode oldSortMode = m_sortMode;
+
     if(layout.contains(QStringLiteral("scrollOffset"))) {
         m_scrollOffset = layout.value(QStringLiteral("scrollOffset")).toInt();
     }
     if(layout.contains(QStringLiteral("columnCount"))) {
-        m_columnCount = layout.value(QStringLiteral("columnCount")).toInt();
+        m_columnCount = std::clamp(layout.value(QStringLiteral("columnCount")).toInt(), 1, 30);
     }
     if(layout.contains(QStringLiteral("enableAnim"))) {
         m_enableAnim = layout.value(QStringLiteral("enableAnim")).toBool();
@@ -1031,6 +1099,20 @@ void MosaicWidgetBase::loadLayoutData(const QJsonObject& layout)
     if(layout.contains(QStringLiteral("artistFilter"))) {
         m_artistFilter = layout.value(QStringLiteral("artistFilter")).toString();
     }
+
+    // Applying persisted values to member variables is not enough: filters
+    // change the item set, the sort changes m_albumOrder, and the inline combo
+    // must reflect the restored mode. This is what makes a saved layout reopen
+    // with the same effective view, not merely the same serialized fields.
+    if(m_genreFilter != oldGenreFilter || m_artistFilter != oldArtistFilter) {
+        loadItems();
+    }
+    if(m_sortMode != oldSortMode) {
+        randomizeGrid();
+    }
+    rebuildSortCombo();
+    updateMosaic();
+    update();
 }
 
 void MosaicWidgetBase::finalise()

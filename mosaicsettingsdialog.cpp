@@ -105,7 +105,7 @@ MosaicSettingsDialog::MosaicSettingsDialog(Fooyin::SettingsManager* settingsMana
 
     auto* columnLayout = new QHBoxLayout();
     columnLayout->addWidget(new QLabel(tr("Number of Columns:"), this));
-    m_columnCountSpinBox->setRange(1, 20);
+    m_columnCountSpinBox->setRange(1, 30);
     columnLayout->addWidget(m_columnCountSpinBox);
     gridLayout->addLayout(columnLayout);
 
@@ -223,8 +223,8 @@ void MosaicSettingsDialog::populateFiltersFromLibrary()
                 genres.insert(genre);
             }
         }
-        if(!track.albumArtist().isEmpty()) {
-            artists.insert(track.albumArtist());
+        if(!track.effectiveAlbumArtist(true).isEmpty()) {
+            artists.insert(track.effectiveAlbumArtist(true));
         }
         if(!track.artist().isEmpty()) {
             artists.insert(track.artist());
@@ -321,8 +321,12 @@ void MosaicSettingsDialog::saveSettings()
 
     m_settingsManager->set(key(QStringLiteral("EnableAnim")), m_enableAnimCheckbox->isChecked());
     m_settingsManager->set(key(QStringLiteral("ColumnCount")), m_columnCountSpinBox->value());
-    m_settingsManager->set(key(QStringLiteral("GenreFilter")), m_genreComboBox->currentData().toString());
-    m_settingsManager->set(key(QStringLiteral("ArtistFilter")), m_artistComboBox->currentData().toString());
+    // Editable combo boxes have no item data for custom typed text. Use the
+    // text itself, while keeping the first "All" entry as the empty filter.
+    const QString genreFilter = m_genreComboBox->currentText() == m_genreComboBox->itemText(0) ? QString() : m_genreComboBox->currentText();
+    const QString artistFilter = m_artistComboBox->currentText() == m_artistComboBox->itemText(0) ? QString() : m_artistComboBox->currentText();
+    m_settingsManager->set(key(QStringLiteral("GenreFilter")), genreFilter);
+    m_settingsManager->set(key(QStringLiteral("ArtistFilter")), artistFilter);
     m_settingsManager->set(key(QStringLiteral("AnimType")), m_animTypeComboBox->currentData().toString());
     m_settingsManager->set(key(QStringLiteral("AnimSpeed")), m_animSpeedComboBox->currentData().toString());
     m_settingsManager->set(key(QStringLiteral("AnimScope")), m_animScopeComboBox->currentData().toString());

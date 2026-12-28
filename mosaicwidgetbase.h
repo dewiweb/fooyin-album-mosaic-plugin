@@ -161,6 +161,9 @@ protected:
     int animIntervalMs() const;
 
     void updateMosaic();
+    void clearItems();
+    void scheduleLibraryReload();
+    static bool compareTracksForPlayback(const Fooyin::Track& a, const Fooyin::Track& b);
     void triggerAnimation();
     void preloadCovers(int count);
     QList<int> buildSwapCandidates(int maxCount, const QSet<int>& visibleAlbumIndices);
@@ -189,6 +192,7 @@ protected:
     QVector<QRect> m_coverPositions;
     QVector<int> m_currentGridIndices;
     QVector<int> m_albumOrder; // Permutation of item indices (sort order)
+    QSet<QString> m_itemState; // Identity/display/cover-relevant fingerprint of the loaded item set
 
     // Cover cache: maps item index -> scaled pixmap (avoids re-scaling every frame)
     // CoverProvider handles the expensive MP3 decode + thumbnail cache; we only cache the scaling step.
@@ -214,6 +218,7 @@ protected:
     QTimer* m_toolTipTimer{nullptr}; // Delay before hiding tooltip
     QTimer* m_resizeTimer{nullptr}; // Debounce for resize-triggered cache invalidation
     QTimer* m_searchTimer{nullptr}; // Debounce for search-triggered metadata reload
+    QTimer* m_libraryReloadTimer{nullptr}; // Debounce for library-change reloads
     void invalidateScaledCache();
     QPixmap getCoverForPaint(int itemIndex, const QSize& cellSize, const Fooyin::ThumbnailSize& coverSize);
     void updateVisibleThumbnailKeys();
