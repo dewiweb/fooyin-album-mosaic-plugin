@@ -3,13 +3,19 @@
 # Build the Album Mosaic plugin against a specific Fooyin installation.
 #
 # Usage:
-#   ./scripts/build.sh              # Build against the dev prefix (default)
-#   ./scripts/build.sh --target=dev # Build against /home/dewi/newhome/fooyin-dev (0.12.6)
-#   ./scripts/build.sh --target=deb # Build against /usr (deb 0.12.6, needs headers)
+#   ./scripts/build.sh                 # Build for the system fooyin (default)
+#   ./scripts/build.sh --target=system # Build for /usr/bin/fooyin (0.16.2 package)
+#   ./scripts/build.sh --target=deb    # Alias of --target=system
+#   ./scripts/build.sh --target=dev    # Build/run against the matching dev prefix
 #   ./scripts/build.sh --target=flatpak # Build inside flatpak SDK sandbox
-#   ./scripts/build.sh --clean      # Remove build dir before building
-#   ./scripts/build.sh --install    # Also install after build
-#   ./scripts/build.sh --install --target=deb # Build + install for deb fooyin
+#   ./scripts/build.sh --clean         # Remove build dir before building
+#   ./scripts/build.sh --install       # Also install after build
+#
+# The Ubuntu/Mint fooyin package does not ship development headers. Native
+# builds therefore use the matching SDK in FOOYIN_SDK, defaulting to:
+#   /home/dewi/newhome/fooyin-0.16.2-dev
+# That prefix is built from fooyin commit 400c61be7, the exact commit of the
+# installed 0.16.2.g400c61be package.
 #
 set -euo pipefail
 
@@ -18,9 +24,10 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$PROJECT_DIR/build"
 
 # --- Defaults ---
-TARGET="dev"
+TARGET="system"
 DO_CLEAN=false
 DO_INSTALL=false
+DEFAULT_SDK_PREFIX="/home/dewi/newhome/fooyin-0.16.2-dev"
 
 # --- Parse args ---
 for arg in "$@"; do
@@ -41,38 +48,54 @@ done
 
 # --- Target configuration ---
 case "$TARGET" in
-    dev)
-        # Fooyin 0.12.6 built from source, installed in custom prefix
-        FOOYIN_PREFIX="/home/dewi/newhome/fooyin-dev"
-        FOOYIN_CMAKE_DIR="$FOOYIN_PREFIX/lib/cmake/fooyin"
+    system|deb)
+        # /usr/bin/fooyin 0.16.2.g400c61be. The package has no headers, so use
+        # the exact-commit SDK prefix and patch the installed plugin back to
+        # the package runtime library directory.
+        FOOYIN_SDK_PREFIX="${FOOYIN_SDK:-$DEFAULT_SDK_PREFIX}"
+        FOOYIN_CMAKE_DIR="$FOOYIN_SDK_PREFIX/lib/cmake/fooyin"
+        RUNTIME_LIBRARY_DIR="/usr/lib/fooyin"
+        TARGET_DESCRIPTION="system package (/usr/bin/fooyin)"
         PLUGIN_INSTALL_DIR="$HOME/.local/lib/fooyin/plugins"
         ;;
-    deb)
-        # Fooyin 0.12.6 from deb package (uses /usr/local headers if available)
-        FOOYIN_PREFIX="/usr"
-        FOOYIN_CMAKE_DIR="/usr/local/lib/cmake/fooyin"
+    dev)
+        # Matching Fooyin build installed in a user-owned prefix.
+        FOOYIN_SDK_PREFIX="${FOOYIN_SDK:-$DEFAULT_SDK_PREFIX}"
+        FOOYIN_CMAKE_DIR="$FOOYIN_SDK_PREFIX/lib/cmake/fooyin"
+        RUNTIME_LIBRARY_DIR="$FOOYIN_SDK_PREFIX/lib/fooyin"
+        TARGET_DESCRIPTION="dev prefix ($FOOYIN_SDK_PREFIX)"
         PLUGIN_INSTALL_DIR="$HOME/.local/lib/fooyin/plugins"
         ;;
     flatpak)
-        # Flatpak build — handled by build-flatpak.sh
-        exec "$SCRIPT_DIR/build-flatpak.sh" "${@:--install}"
+        # Flatpak build — handled by build-flatpak.sh. Remove only the
+        # build.sh-specific target argument and pass real flatpak options through.
+        flatpak_args=()
+        for arg in "$@"; do
+            case "$arg" in
+                --target=*) ;;
+                *) flatpak_args+=("$arg") ;;
+            esac
+        done
+        exec "$SCRIPT_DIR/build-flatpak.sh" "${flatpak_args[@]}"
         ;;
     *)
-        echo "Unknown target: $TARGET (use: dev, deb, flatpak)" >&2
+        echo "Unknown target: $TARGET (use: system, deb, dev, flatpak)" >&2
         exit 1
         ;;
 esac
 
 echo "=== Album Mosaic Plugin Build ==="
-echo "  Target:       $TARGET"
-echo "  Fooyin prefix: $FOOYIN_PREFIX"
+echo "  Target:        $TARGET_DESCRIPTION"
+echo "  SDK prefix:    $FOOYIN_SDK_PREFIX"
 echo "  CMake dir:     $FOOYIN_CMAKE_DIR"
+echo "  Runtime libs:  $RUNTIME_LIBRARY_DIR"
 echo "  Install dir:   $PLUGIN_INSTALL_DIR"
 echo ""
 
 if [ ! -f "$FOOYIN_CMAKE_DIR/FooyinConfig.cmake" ]; then
     echo "ERROR: Fooyin CMake config not found at $FOOYIN_CMAKE_DIR/FooyinConfig.cmake" >&2
-    echo "       Make sure Fooyin is built with INSTALL_HEADERS=ON for this target." >&2
+    echo "       Build the matching Fooyin SDK with INSTALL_HEADERS=ON first," >&2
+    echo "       or point FOOYIN_SDK at an existing SDK prefix." >&2
     exit 1
 fi
 
@@ -105,15 +128,18 @@ if $DO_INSTALL; then
     # Copy the .so (not symlink — flatpak can't follow symlinks to /home/dewi/newhome)
     cp "$BUILD_DIR/fyplugin_albummosaicplugin.so" \
        "$PLUGIN_INSTALL_DIR/fyplugin_albummosaicplugin.so"
+    chmod 755 "$PLUGIN_INSTALL_DIR/fyplugin_albummosaicplugin.so"
 
     echo "  Installed (copy): $PLUGIN_INSTALL_DIR/fyplugin_albummosaicplugin.so"
     echo "  -> $BUILD_DIR/fyplugin_albummosaicplugin.so"
 
-    # Also patch RUNPATH for flatpak compatibility (flatpak fooyin libs at /app/lib/fooyin)
-    # Native fooyin will use its own library paths, flatpak will use /app/lib/fooyin
+    # Resolve libfooyin_* from the runtime being targeted, not necessarily
+    # from the SDK prefix used at compile time.
     if command -v patchelf >/dev/null 2>&1; then
-        # Set RUNPATH to include both native and flatpak paths
-        patchelf --set-rpath '/home/dewi/newhome/fooyin-dev/lib/fooyin:/app/lib/fooyin' \
-                 "$PLUGIN_INSTALL_DIR/fyplugin_albummosaicplugin.so" 2>/dev/null || true
+        patchelf --set-rpath "$RUNTIME_LIBRARY_DIR" \
+                 "$PLUGIN_INSTALL_DIR/fyplugin_albummosaicplugin.so"
+        echo "  RUNPATH: $RUNTIME_LIBRARY_DIR"
+    else
+        echo "  WARNING: patchelf not found; RUNPATH was not adjusted" >&2
     fi
 fi

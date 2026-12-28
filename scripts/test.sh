@@ -3,11 +3,13 @@
 # Launch Fooyin for testing the Album Mosaic plugin.
 #
 # Usage:
-#   ./scripts/test.sh              # Launch dev fooyin (0.12.6 from source)
-#   ./scripts/test.sh --target=dev # Launch dev fooyin (default)
-#   ./scripts/test.sh --target=deb # Launch deb fooyin (/usr/bin/fooyin)
+#   ./scripts/test.sh              # Launch system fooyin (/usr/bin, default)
+#   ./scripts/test.sh --target=system # Launch system fooyin 0.16.2 (/usr/bin)
+#   ./scripts/test.sh --target=deb # Alias of --target=system
+#   ./scripts/test.sh --target=dev # Launch matching dev-prefix fooyin
 #   ./scripts/test.sh --target=flatpak # Launch flatpak fooyin
-#   ./scripts/test.sh --target=old  # Launch old fooyin 0.10.3 (/usr/local/bin)
+#   ./scripts/test.sh --target=old  # Launch custom fooyin (/usr/local/bin)
+#   ./scripts/test.sh --skip-single # Do not join an already-running instance
 #   ./scripts/test.sh --debug      # Run under gdb
 #   ./scripts/test.sh --logs       # Show fooyin debug output (QT_LOGGING)
 #   ./scripts/test.sh --timeout=30 # Kill fooyin after 30s (default: 0 = no timeout)
@@ -15,11 +17,12 @@
 #
 set -euo pipefail
 
-TARGET="dev"
+TARGET="system"
 DEBUG=false
 SHOW_LOGS=false
 TIMEOUT=0
 MONITOR=false
+SKIP_SINGLE=false
 
 for arg in "$@"; do
     case "$arg" in
@@ -28,6 +31,7 @@ for arg in "$@"; do
         --logs)      SHOW_LOGS=true ;;
         --timeout=*) TIMEOUT="${arg#--timeout=}" ;;
         --monitor)   MONITOR=true ;;
+        --skip-single) SKIP_SINGLE=true ;;
         --help|-h)
             grep '^#' "$0" | sed 's/^# \?//'
             exit 0
@@ -37,14 +41,14 @@ done
 
 # --- Determine fooyin binary and env ---
 case "$TARGET" in
-    dev)
-        # Custom prefix build (0.12.6 from source)
-        FOOYIN_BIN="/home/dewi/newhome/fooyin-dev/bin/fooyin"
-        export LD_LIBRARY_PATH="/home/dewi/newhome/fooyin-dev/lib/fooyin:${LD_LIBRARY_PATH:-}"
-        export QT_PLUGIN_PATH="/home/dewi/newhome/fooyin-dev/lib/qt6/plugins:${QT_PLUGIN_PATH:-}"
-        ;;
-    deb)
+    system|deb)
+        # System package (0.16.2.g400c61be on Mint 27/Ubuntu 26.04)
         FOOYIN_BIN="/usr/bin/fooyin"
+        ;;
+    dev)
+        # Matching user-prefix build with SDK headers
+        FOOYIN_BIN="/home/dewi/newhome/fooyin-0.16.2-dev/bin/fooyin"
+        export LD_LIBRARY_PATH="/home/dewi/newhome/fooyin-0.16.2-dev/lib/fooyin:${LD_LIBRARY_PATH:-}"
         ;;
     flatpak)
         FOOYIN_BIN="flatpak"
@@ -54,10 +58,15 @@ case "$TARGET" in
         FOOYIN_BIN="/usr/local/bin/fooyin"
         ;;
     *)
-        echo "Unknown target: $TARGET (use: dev, deb, flatpak, old)" >&2
+        echo "Unknown target: $TARGET (use: system, deb, dev, flatpak, old)" >&2
         exit 1
         ;;
 esac
+
+EXTRA_ARGS=()
+if $SKIP_SINGLE; then
+    EXTRA_ARGS+=(--skip-single)
+fi
 
 # --- Verify binary exists ---
 if [ "$TARGET" = "flatpak" ]; then
@@ -72,7 +81,7 @@ fi
 
 # --- Logging ---
 if $SHOW_LOGS; then
-    export QT_LOGGING_RULES="fooyin.debug=true"
+    export QT_LOGGING_RULES="fooyin.debug=true;fy.albummosaic.debug=true"
     export FOOYIN_LOG_LEVEL="debug"
 fi
 
@@ -96,17 +105,17 @@ if $DEBUG; then
 else
     if [ "$TARGET" = "flatpak" ]; then
         if [ "$TIMEOUT" -gt 0 ] || $MONITOR; then
-            flatpak run org.fooyin.fooyin &
+            flatpak run org.fooyin.fooyin "${EXTRA_ARGS[@]}" &
             FOY_PID=$!
         else
-            exec flatpak run org.fooyin.fooyin
+            exec flatpak run org.fooyin.fooyin "${EXTRA_ARGS[@]}"
         fi
     else
         if [ "$TIMEOUT" -gt 0 ] || $MONITOR; then
-            "$FOOYIN_BIN" &
+            "$FOOYIN_BIN" "${EXTRA_ARGS[@]}" &
             FOY_PID=$!
         else
-            exec "$FOOYIN_BIN"
+            exec "$FOOYIN_BIN" "${EXTRA_ARGS[@]}"
         fi
     fi
 fi

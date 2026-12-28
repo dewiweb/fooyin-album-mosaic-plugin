@@ -3,8 +3,9 @@
 # Build and install the Album Mosaic plugin for the Flatpak version of Fooyin.
 #
 # The Flatpak fooyin uses Qt 6.11 (from the KDE SDK 6.11 runtime), while the
-# system Qt is 6.4.2. A plugin built with Qt 6.4.2 will NOT load in the flatpak
-# due to Qt ABI incompatibility. This script offers two modes:
+# system Qt and C++ runtime may differ. A plugin built outside the sandbox is
+# therefore less reproducible, even when the Fooyin plugin ABI matches. This
+# script offers two modes:
 #
 # Mode 1 (default): Build inside the flatpak SDK sandbox (requires org.kde.Sdk/6.11)
 #   ./scripts/build-flatpak.sh --install
@@ -45,8 +46,8 @@ echo ""
 # --- Mode 2: Copy dev build .so and patch RUNPATH ---
 if $DO_COPY; then
     echo "=== Copy mode: using dev build .so ==="
-    echo "  WARNING: Plugin was built with Qt 6.4.2, flatpak uses Qt 6.11."
-    echo "           This may fail to load due to ABI incompatibility."
+    echo "  WARNING: Plugin was built outside the flatpak runtime."
+    echo "           It may fail to load if Qt or the C++ runtime is incompatible."
     echo "           For a proper build, install org.kde.Sdk/6.11 and run without --copy."
     echo ""
 
@@ -83,7 +84,7 @@ fi
 if ! flatpak info "$FLATPAK_SDK" >/dev/null 2>&1; then
     echo "ERROR: Flatpak SDK $FLATPAK_SDK is not installed." >&2
     echo "       Install it with: flatpak install flathub $FLATPAK_SDK" >&2
-    echo "       Or use --copy mode for a quick (but possibly incompatible) install." >&2
+    echo "       Or use --copy mode for a quick (but less reproducible) install." >&2
     exit 1
 fi
 
@@ -92,8 +93,9 @@ if [ ! -d "$FLATPAK_APP_FILES/lib/fooyin" ]; then
     exit 1
 fi
 
-# Use dev build headers (they're API-compatible with 0.12.6)
-FOOYIN_DEV_PREFIX="/home/dewi/newhome/fooyin-dev"
+# Fooyin 0.16.2 exact-commit SDK used for native builds. The flatpak is
+# also 0.16.2 and uses plugin IID /2; the KDE sandbox supplies its own Qt.
+FOOYIN_DEV_PREFIX="${FOOYIN_SDK:-/home/dewi/newhome/fooyin-0.16.2-dev}"
 
 # Clean build dir
 if [ -d "$BUILD_DIR" ]; then
